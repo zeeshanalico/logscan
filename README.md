@@ -1,0 +1,87 @@
+# logscan
+
+**Compress huge logs into a few patterns that humans and AI agents can actually read.**
+
+A production log can have millions of lines. An AI coding agent can read only a few thousand
+tokens of it, so today it greps for "error", sees a slice, and guesses. `logscan` groups every
+line into a *pattern*, then prints a summary that fits a token budget and always keeps the rare
+lines where incidents hide.
+
+```text
+$ logscan summarize app.log --max-tokens 600
+1,000,000 lines -> 9 patterns (showing 9, ~420 tokens)
+
+Most frequent:
+  [1c9e04a2]     699,812x  70.0%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
+  ...
+
+Rare (possible anomalies):
+  [7b31f0de]           3x  first at line 641,207  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
+      e.g. 2026-12-04T15:14:48.449Z FATAL worker panic: index out of range at src/handler.rs:88
+  ...
+```
+*(Illustrative output. Run the commands below to get real numbers.)*
+
+## Quick start
+
+```bash
+cargo build --release
+./target/release/logscan generate app.log --lines 1000000   # synthetic log with a hidden incident
+./target/release/logscan summarize app.log --stats
+./target/release/logscan summarize app.log --json            # structured output for tools/agents
+./target/release/logscan show app.log <id> -n 10             # drill into one pattern
+```
+
+## How it works
+
+```
+raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merge ──► token-budgeted summary
+```
+
+1. **Masking** ([`mask.rs`](logscan-core/src/mask.rs)): variable parts become placeholders:
+   `/api/users/8812` → `/api/users/<NUM>`, `ip=10.0.4.17:8443` → `ip=<IP>:<NUM>`.
+   Tokens without digits aren't copied, so the common case allocates nothing.
+2. **Template mining** ([`drain.rs`](logscan-core/src/drain.rs)): an implementation of
+   [Drain](https://jiemingzhu.github.io/pub/pjhe_icws2017.pdf). Lines are bucketed by token
+   count and leading tokens, then join the most similar template; differing positions become `<*>`.
+3. **Parallelism**: Drain is sequential by nature. `parse_parallel` runs an independent Drain on
+   each 50k-line chunk with **rayon**, then merges the chunk templates (with their counts) through
+   one final Drain. A test checks that the parallel and sequential results match.
+4. **Token budget** ([`summary.rs`](logscan-core/src/summary.rs)): half the budget goes to the
+   most frequent patterns, the rest to rare ones (error-like first) with an example line.
+
+## Design decisions
+
+- **Wildcards count as matches** during similarity scoring, so the merge step can fold chunk
+  templates that already contain `<*>` into each other.
+- **Stable pattern ids** use FNV-1a rather than `std`'s `DefaultHasher`, whose output can change
+  between Rust versions. The id from `summarize` must still work in a later `show`.
+- **Invalid UTF-8** is replaced rather than rejected, because real logs contain binary junk.
+
+## Benchmarks
+
+```bash
+cargo bench -p logscan-core                                       # sequential vs parallel (criterion)
+logscan summarize app.log --stats --sequential                    # single-thread baseline
+logscan summarize app.log --stats                                 # all cores
+```
+
+| Input | Sequential | Parallel | Speedup |
+|---|---|---|---|
+| 1M lines (synthetic) | _TBD_ | _TBD_ | _TBD_ |
+
+## Roadmap
+
+- [ ] `logscan-mcp`: MCP server (`rmcp`) exposing `summarize` / `show` as tools for AI agents
+- [ ] `diff --since <time>`: patterns that are new or spiking after a deploy
+- [ ] Timestamp parsing and per-pattern rate over time
+- [ ] Memory-mapped input and streaming for multi-GB files
+- [ ] Auto-detect JSON logs and group by message field
+- [ ] GitHub Actions CI: fmt, clippy, test
+
+## Layout
+
+```
+logscan-core/   library: masking, Drain, summaries (+ criterion benches)
+logscan-cli/    the `logscan` binary
+```

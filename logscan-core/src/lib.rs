@@ -1,0 +1,22 @@
+//! # logscan-core
+//!
+//! Turns millions of log lines into a handful of *patterns* (templates) such as
+//!
+//! ```text
+//! <ID>:<NUM>:<NUM> ERROR db query timeout after <NUM> on pool <ID>
+//! ```
+//!
+//! Pipeline:
+//! 1. [`mask`]: replace variable-looking tokens (numbers, IPs, hex ids) with placeholders.
+//! 2. [`drain`]: group masked lines into templates with the Drain algorithm,
+//!    running independent chunks in parallel with rayon and merging the results.
+//! 3. [`summary`]: pick the patterns that matter most and fit them into a token budget,
+//!    so the output can be handed to an AI agent with a limited context window.
+
+pub mod drain;
+mod fnv;
+pub mod mask;
+pub mod summary;
+
+pub use drain::{parse, parse_parallel, Cluster, Config, Drain, WILDCARD};
+pub use summary::{render_text, summarize, Pattern, Summary, SummaryOptions};

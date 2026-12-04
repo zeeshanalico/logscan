@@ -1,0 +1,17 @@
+[package]
+name = "logscan-core"
+description = "Log template mining (Drain) and token-budgeted summaries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "parse"
+harness = false

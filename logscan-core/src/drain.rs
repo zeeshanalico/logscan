@@ -1,0 +1,325 @@
+//! Log template mining with the Drain algorithm.
+//!
+//! Drain (He et al., ICWS 2017) groups log lines into templates in one pass:
+//!
+//! 1. Lines are bucketed by **token count** and their **first `prefix_depth` tokens**.
+//!    Lines of different shapes never compete, so each bucket stays small.
+//! 2. Inside a bucket, the line joins the most similar template if
+//!    `matching tokens / length >= similarity`.
+//! 3. When a line joins a template, positions that differ become `<*>`.
+//!
+//! ## Parallelism
+//!
+//! Drain is sequential: each line depends on the templates built so far. To use all
+//! cores, [`parse_parallel`] splits the input into chunks, runs an independent Drain
+//! on each chunk with rayon, then feeds every chunk's templates (with their counts)
+//! into one final Drain. Masking and matching, the expensive parts, run in parallel;
+//! the merge step only sees a few templates per chunk.
+
+use rayon::prelude::*;
+
+use crate::fnv::Fnv;
+use crate::mask::tokenize;
+
+/// Placeholder for template positions that vary between lines.
+pub const WILDCARD: &str = "<*>";
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Minimum fraction of matching tokens for a line to join a template (0.0–1.0).
+    pub similarity: f64,
+    /// How many leading tokens are used to bucket lines.
+    pub prefix_depth: usize,
+    /// How many raw example lines to keep per template.
+    pub max_examples: usize,
+    /// Lines per chunk in [`parse_parallel`].
+    pub chunk_lines: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            similarity: 0.5,
+            prefix_depth: 2,
+            max_examples: 3,
+            chunk_lines: 50_000,
+        }
+    }
+}
+
+/// One group of similar lines.
+#[derive(Debug, Clone)]
+pub struct Cluster {
+    pub template: Vec<String>,
+    pub count: u64,
+    /// 1-based line number where this pattern first appeared.
+    pub first_line: usize,
+    /// The first few raw lines that matched.
+    pub examples: Vec<String>,
+}
+
+impl Cluster {
+    pub fn template_string(&self) -> String {
+        self.template.join(" ")
+    }
+
+    /// Short id that stays the same across runs for the same template.
+    pub fn id(&self) -> String {
+        let mut h = Fnv::new();
+        for (i, t) in self.template.iter().enumerate() {
+            if i > 0 {
+                h.write(b" ");
+            }
+            h.write(t.as_bytes());
+        }
+        let h = h.finish();
+        format!("{:08x}", (h ^ (h >> 32)) as u32)
+    }
+}
+
+pub struct Drain {
+    config: Config,
+    /// Bucket key (token count + prefix tokens) -> indices into `clusters`.
+    groups: std::collections::HashMap<u64, Vec<usize>>,
+    clusters: Vec<Cluster>,
+}
+
+impl Drain {
+    pub fn new(config: Config) -> Self {
+        Drain {
+            config,
+            groups: Default::default(),
+            clusters: Vec::new(),
+        }
+    }
+
+    /// Add one raw log line. `line_no` is 1-based.
+    pub fn add_line(&mut self, line: &str, line_no: usize) {
+        let tokens = tokenize(line);
+        if tokens.is_empty() {
+            return;
+        }
+        self.add_tokens(&tokens, 1, line_no, &[line]);
+    }
+
+    /// Merge a template produced by another `Drain` (used by [`parse_parallel`]).
+    pub fn add_cluster(&mut self, c: Cluster) {
+        let examples: Vec<&str> = c.examples.iter().map(String::as_str).collect();
+        self.add_tokens(&c.template, c.count, c.first_line, &examples);
+    }
+
+    /// Finish and return clusters, most frequent first.
+    pub fn into_clusters(mut self) -> Vec<Cluster> {
+        self.clusters.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then(a.first_line.cmp(&b.first_line))
+        });
+        self.clusters
+    }
+
+    fn add_tokens<T: AsRef<str>>(
+        &mut self,
+        tokens: &[T],
+        count: u64,
+        first_line: usize,
+        examples: &[&str],
+    ) {
+        let key = group_key(tokens, self.config.prefix_depth);
+        let Drain {
+            config,
+            groups,
+            clusters,
+        } = self;
+        let bucket = groups.entry(key).or_default();
+
+        // Find the most similar template in this bucket.
+        let mut best: Option<(usize, f64)> = None;
+        for &idx in bucket.iter() {
+            let template = &clusters[idx].template;
+            if template.len() != tokens.len() {
+                continue; // hash collision between buckets
+            }
+            let sim = similarity(template, tokens);
+            if sim >= config.similarity && best.map_or(true, |(_, b)| sim > b) {
+                best = Some((idx, sim));
+            }
+        }
+
+        match best {
+            Some((idx, _)) => {
+                let c = &mut clusters[idx];
+                for (slot, tok) in c.template.iter_mut().zip(tokens) {
+                    let tok: &str = tok.as_ref();
+                    if slot.as_str() != WILDCARD && slot.as_str() != tok {
+                        *slot = WILDCARD.to_string();
+                    }
+                }
+                c.count += count;
+                c.first_line = c.first_line.min(first_line);
+                for ex in examples {
+                    if c.examples.len() >= config.max_examples {
+                        break;
+                    }
+                    c.examples.push((*ex).to_string());
+                }
+            }
+            None => {
+                bucket.push(clusters.len());
+                clusters.push(Cluster {
+                    template: tokens
+                        .iter()
+                        .map(|t| {
+                            let t: &str = t.as_ref();
+                            t.to_string()
+                        })
+                        .collect(),
+                    count,
+                    first_line,
+                    examples: examples
+                        .iter()
+                        .take(config.max_examples)
+                        .map(|s| (*s).to_string())
+                        .collect(),
+                });
+            }
+        }
+    }
+}
+
+fn group_key<T: AsRef<str>>(tokens: &[T], depth: usize) -> u64 {
+    let mut h = Fnv::new();
+    h.write(&(tokens.len() as u64).to_le_bytes());
+    for t in tokens.iter().take(depth) {
+        let t: &str = t.as_ref();
+        h.write(t.as_bytes());
+        h.write(&[0xff]); // separator so ["ab","c"] != ["a","bc"]
+    }
+    h.finish()
+}
+
+/// Fraction of positions where the template matches the tokens.
+/// Wildcards in the template count as matches.
+fn similarity<T: AsRef<str>>(template: &[String], tokens: &[T]) -> f64 {
+    let matched = template
+        .iter()
+        .zip(tokens)
+        .filter(|(t, tok)| {
+            let tok: &str = tok.as_ref();
+            t.as_str() == WILDCARD || t.as_str() == tok
+        })
+        .count();
+    matched as f64 / template.len() as f64
+}
+
+/// Parse on a single thread. Useful as a baseline for benchmarks.
+pub fn parse(text: &str, config: &Config) -> Vec<Cluster> {
+    let mut drain = Drain::new(config.clone());
+    for (i, line) in text.lines().enumerate() {
+        drain.add_line(line, i + 1);
+    }
+    drain.into_clusters()
+}
+
+/// Parse using all CPU cores (see the module docs for how chunks are merged).
+pub fn parse_parallel(text: &str, config: &Config) -> Vec<Cluster> {
+    let lines: Vec<&str> = text.lines().collect();
+    let chunk = config.chunk_lines.max(1);
+
+    let partials: Vec<Vec<Cluster>> = lines
+        .par_chunks(chunk)
+        .enumerate()
+        .map(|(ci, chunk_lines)| {
+            let mut drain = Drain::new(config.clone());
+            for (i, line) in chunk_lines.iter().enumerate() {
+                drain.add_line(line, ci * chunk + i + 1);
+            }
+            drain.into_clusters()
+        })
+        .collect();
+
+    // Chunks arrive in file order, so earliest examples and line numbers win.
+    let mut merged = Drain::new(config.clone());
+    for cluster in partials.into_iter().flatten() {
+        merged.add_cluster(cluster);
+    }
+    merged.into_clusters()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn templates(clusters: &[Cluster]) -> Vec<String> {
+        let mut t: Vec<String> = clusters.iter().map(Cluster::template_string).collect();
+        t.sort();
+        t
+    }
+
+    #[test]
+    fn lines_differing_only_in_numbers_group_together() {
+        let text = "INFO GET /users/1 200 12ms\nINFO GET /users/22 200 7ms\nINFO GET /users/333 200 91ms\n";
+        let clusters = parse(text, &Config::default());
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].count, 3);
+        assert_eq!(clusters[0].template_string(), "INFO GET /users/<NUM> <NUM> <NUM>");
+        assert_eq!(clusters[0].first_line, 1);
+    }
+
+    #[test]
+    fn differing_words_become_wildcards() {
+        let text = "INFO auth user alice logged in\nINFO auth user bob logged in\n";
+        let clusters = parse(text, &Config::default());
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].template_string(), "INFO auth user <*> logged in");
+    }
+
+    #[test]
+    fn different_messages_stay_separate() {
+        let text = "INFO cache hit key 1\nERROR db connection refused by host\nINFO cache hit key 2\n";
+        let clusters = parse(text, &Config::default());
+        assert_eq!(clusters.len(), 2);
+        assert_eq!(clusters[0].count, 2); // most frequent first
+    }
+
+    #[test]
+    fn blank_lines_are_ignored() {
+        let clusters = parse("\n\n   \nINFO ok\n", &Config::default());
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].first_line, 4);
+    }
+
+    #[test]
+    fn parallel_matches_sequential() {
+        let mut text = String::new();
+        for i in 0..1_000 {
+            match i % 3 {
+                0 => text.push_str(&format!("t{i} INFO GET /users/{i} 200 {}ms\n", i % 97)),
+                1 => text.push_str(&format!("t{i} WARN slow query took {}ms\n", i * 3)),
+                _ => text.push_str(&format!("t{i} INFO job {i} done\n")),
+            }
+        }
+        text.push_str("t9 FATAL panic at src/main.rs:42\n");
+
+        let config = Config {
+            chunk_lines: 64, // force many chunks
+            ..Config::default()
+        };
+        let seq = parse(&text, &config);
+        let par = parse_parallel(&text, &config);
+
+        assert_eq!(templates(&seq), templates(&par));
+        let total: u64 = par.iter().map(|c| c.count).sum();
+        assert_eq!(total, 1_001);
+        let panic = par.iter().find(|c| c.template_string().contains("panic")).unwrap();
+        assert_eq!(panic.first_line, 1_001);
+    }
+
+    #[test]
+    fn ids_are_stable() {
+        let a = parse("INFO GET /x 1\n", &Config::default());
+        let b = parse("INFO GET /x 2\n", &Config::default());
+        assert_eq!(a[0].id(), b[0].id());
+        assert_eq!(a[0].id().len(), 8);
+    }
+}
