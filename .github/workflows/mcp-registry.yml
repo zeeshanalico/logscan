@@ -1,0 +1,48 @@
+# Updates the listing in the MCP Registry (https://registry.modelcontextprotocol.io) from
+# server.json. The release workflow runs it for every new version. It signs in with GitHub's own
+# identity token, so no secret is stored.
+name: MCP Registry
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Update the MCP Registry
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # to sign in to the registry
+    defaults:
+      run:
+        shell: bash
+        working-directory: logscan-mcp
+    steps:
+      - uses: actions/checkout@v7
+      # The registry looks for its name in the README on crates.io, where publishing is a separate step.
+      - name: Wait for the version on crates.io
+        run: |
+          version=$(jq -r .version server.json)
+          url="https://crates.io/api/v1/crates/logscan-mcp/$version/readme"
+          for _ in {1..60}; do
+            if curl -fsSL -A "logscan release workflow (https://github.com/$GITHUB_REPOSITORY)" \
+              -o readme.html "$url" && grep -q "mcp-name: $(jq -r .name server.json)" readme.html; then
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::logscan-mcp $version is not on crates.io. Publish it, then run this job again."
+          exit 1
+      # Go checks the download against its public checksum database.
+      - run: go install github.com/modelcontextprotocol/registry/cmd/publisher@v1.8.41
+      - name: Update the listing
+        run: |
+          publisher=$(go env GOPATH)/bin/publisher
+          "$publisher" validate
+          "$publisher" login github-oidc
+          "$publisher" publish
