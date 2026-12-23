@@ -12,6 +12,19 @@ logscan summarize app.log --json           # structured output for tools and age
 logscan show app.log <id> -n 10            # example lines for one pattern
 ```
 
+Part of the summary of that log:
+
+```text
+1,000,000 lines -> 9 patterns (showing 9, ~310 tokens)
+
+Rare (possible anomalies):
+  [fd02fdbe]           3x  first at line 609,836  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
+      e.g. 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
+```
+
+The [user guide](https://github.com/zeeshanalico/logscan/blob/main/docs/guide/README.md) explains the output and every option, with a walkthrough on a real log,
+[Windows help](https://github.com/zeeshanalico/logscan/blob/main/docs/guide/windows.md) and [troubleshooting](https://github.com/zeeshanalico/logscan/blob/main/docs/guide/troubleshooting.md).
+
 To let an AI agent call it directly, see [`logscan-mcp`](https://crates.io/crates/logscan-mcp).
 
 More in the [logscan repository](https://github.com/zeeshanalico/logscan). License: MIT.
