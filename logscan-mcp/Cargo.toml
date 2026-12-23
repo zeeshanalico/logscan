@@ -18,6 +18,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt"] }
 
+# musl's allocator makes parallel parsing about 10x slower, see main.rs.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = "3"
+
 [dev-dependencies]
 rmcp = { version = "3.17", default-features = false, features = ["client", "transport-child-process"] }
 tempfile = "3"

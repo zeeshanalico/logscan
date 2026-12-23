@@ -1,0 +1,162 @@
+# Builds the ready-made downloads. To release, push a tag that matches the version in Cargo.toml:
+#   git tag v0.1.1 && git push origin v0.1.1
+# Pull requests that touch the build run everything except the last job, so nothing is published.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - "**/Cargo.toml"
+      - Cargo.lock
+      - "mcpb/**"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each target is built on its own kind of machine, so the tests run natively.
+        include:
+          # musl makes a static binary that runs on any distribution.
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      # Without this, Windows users would need the Visual C++ runtime.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo +stable test --workspace --locked --no-fail-fast --target "$TARGET"
+      - run: cargo +stable build --release --locked -p logscan-cli -p logscan-mcp --target "$TARGET"
+
+      - name: Make the archive
+        run: |
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          mkdir stage dist
+          cp "target/$TARGET/release/logscan$exe" "target/$TARGET/release/logscan-mcp$exe" \
+            LICENSE README.md stage/
+          cd stage
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "../dist/logscan-$TARGET.zip" ./*
+          else
+            tar -czf "../dist/logscan-$TARGET.tar.gz" -- *
+          fi
+
+      - name: Try the archive
+        run: |
+          mkdir try && cd try
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x "../dist/logscan-$TARGET.zip"
+          else
+            tar -xzf "../dist/logscan-$TARGET.tar.gz"
+          fi
+          version=$(./logscan --version)
+          echo "$version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$version" != "logscan ${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match $version"
+            exit 1
+          fi
+          ./logscan generate app.log --lines 1000000
+          ./logscan summarize app.log --stats | tee summary.txt
+          grep -q "FATAL worker panic" summary.txt
+          init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+          echo "$init" | ./logscan-mcp | tee reply.txt
+          grep -q '"serverInfo"' reply.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: build-*
+          path: dist
+          merge-multiple: true
+      - name: Unpack the binaries, one folder per target
+        run: |
+          for archive in dist/*; do
+            target=$(basename "$archive"); target=${target#logscan-}
+            target=${target%.zip}; target=${target%.tar.gz}
+            mkdir -p "bin/$target"
+            case $archive in
+              *.zip) unzip -q "$archive" -d "bin/$target" ;;
+              *) tar -xzf "$archive" -C "bin/$target" ;;
+            esac
+          done
+      # The bundle that the Claude Code plugin downloads.
+      - run: mcpb/pack.sh bin dist/logscan-mcp.mcpb
+      - name: Try the bundle
+        run: |
+          unzip -q dist/logscan-mcp.mcpb -d try
+          cat try/manifest.json
+          init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+          echo "$init" | sh try/server/launch.sh | tee reply.txt
+          grep -q '"serverInfo"' reply.txt
+      - run: cd dist && sha256sum -- * | tee SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: dist
+      - name: Publish the release
+        run: |
+          cat > notes.md <<'EOF'
+          ## Downloads
+
+          | Computer | File |
+          |---|---|
+          | Windows | `logscan-x86_64-pc-windows-msvc.zip` |
+          | Mac with Apple silicon (M1 or newer) | `logscan-aarch64-apple-darwin.tar.gz` |
+          | Mac with an Intel processor | `logscan-x86_64-apple-darwin.tar.gz` |
+          | Linux, x86-64 | `logscan-x86_64-unknown-linux-musl.tar.gz` |
+          | Linux, ARM64 | `logscan-aarch64-unknown-linux-musl.tar.gz` |
+
+          Each file holds the `logscan` command and `logscan-mcp`, the server for AI agents. You don't
+          need Rust. `SHA256SUMS` has the checksums, and `logscan-mcp.mcpb` is the server packaged for
+          Claude.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "logscan ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes

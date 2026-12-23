@@ -14,6 +14,11 @@ use rmcp::{tool, tool_handler, tool_router, transport::stdio, ServerHandler, Ser
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+// The static Linux downloads use musl, whose own allocator is very slow when many threads allocate.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const INSTRUCTIONS: &str = "Compress large log files into a few patterns. Call `summarize` first \
     instead of reading or grepping a big log, then `show` with a pattern id to see raw lines.";
 
