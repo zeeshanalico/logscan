@@ -177,6 +177,8 @@ first appears. [The guide](docs/guide/watch-a-live-log.md) has an example.
 - **What the file already has is not new.** It is read in parallel, and new lines are then added to the same
   Drain ([`watch.rs`](logscan-core/src/watch.rs)).
 - **Lines wait for a second**, so that a stack trace is complete before it is reported.
+- **A known error that surges is printed too**: at least 10 entries in the last minute, and 5 times as many as in an
+  average minute before. The average is known from the start if the file has timestamps.
 - **The first 10,000 entries of a small log are grouped again** each time their number doubles, because its
   header is not certain before that.
 

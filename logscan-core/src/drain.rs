@@ -43,10 +43,10 @@
 
 use std::borrow::Cow;
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Cursor, Read, Seek};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::blocks::{Block, Blocks};
 use crate::fnv::Fnv;
@@ -54,6 +54,7 @@ use crate::header::{Formats, Header};
 use crate::json::read_json;
 use crate::mask::{mask_token, tokenize};
 use crate::sample::Sample;
+use crate::stamp::MINUTE;
 use crate::summary::Severity;
 use crate::timeline::{read_samples, Moment, Slots, Tally, Timeline};
 use crate::trace::{self, Trace};
@@ -395,16 +396,20 @@ impl Drain {
         }
     }
 
-    /// Add the lines of one entry: a log line, or a whole stack trace. If nothing like it was added
-    /// before, return its new cluster.
-    pub(crate) fn add_and_check(&mut self, lines: &[&str], line_no: usize) -> Option<&Cluster> {
+    /// Add the lines of one entry: a log line, or a whole stack trace. Returns the position of its
+    /// cluster in [`Drain::clusters`], which is new if it has only this entry.
+    pub(crate) fn add_entry(&mut self, lines: &[&str], line_no: usize) -> Option<usize> {
         let trace = trace::find(lines).into_iter().next();
         let entry = match &trace {
             Some(trace) => Entry::from_trace(trace, lines, line_no),
             None => Entry::read(lines.first()?, line_no),
         };
-        let i = self.add(entry, &[&lines.join("\n")])?;
-        Some(&self.clusters[i]).filter(|c| c.count == 1)
+        self.add(entry, &[&lines.join("\n")])
+    }
+
+    /// The clusters so far. One whose lines were moved to another has a count of 0.
+    pub(crate) fn clusters(&self) -> &[Cluster] {
+        &self.clusters
     }
 
     /// Merge a template produced by another `Drain` (used by [`parse_parallel`]).
@@ -780,17 +785,39 @@ pub(crate) fn parse_timed(
     })
 }
 
-/// Read one log into a `Drain` that more lines can be added to. Also returns the number of lines.
-pub(crate) fn learn(blocks: &mut Blocks, config: &Config) -> io::Result<(Drain, usize)> {
+/// What is known about a log that more lines will be added to.
+pub(crate) struct Learned {
+    pub drain: Drain,
+    pub lines: usize,
+    /// Minutes in which something was written. 0 if the log has no times.
+    pub minutes: usize,
+}
+
+/// Read one log into a `Drain` that more lines can be added to.
+pub(crate) fn learn(blocks: &mut Blocks, config: &Config) -> io::Result<Learned> {
     let samples = read_samples(blocks)?;
+    let timeline = Timeline::read(blocks, &samples).ok();
     let total = AtomicUsize::new(0);
+    let minutes = Mutex::new(HashSet::new());
     let mut drains = drain_blocks(blocks, &samples, config, |drain, block| {
         let lines: Vec<&str> = block.text.lines().collect();
         drain.add_lines(&lines, block.first_line + 1);
         total.fetch_max(block.first_line + lines.len(), Relaxed);
+        let clock = timeline
+            .as_ref()
+            .and_then(|t| t.clock(block.file, block.index));
+        if let Some(mut clock) = clock {
+            let minute = |line: &&str| clock.read(line).instant().div_euclid(MINUTE);
+            let mut found: Vec<i64> = lines.iter().map(minute).collect();
+            found.dedup();
+            minutes.lock().expect("no thread panicked").extend(found);
+        }
     })?;
-    let drain = drains.pop().expect("one log has one format");
-    Ok((drain, total.into_inner()))
+    Ok(Learned {
+        drain: drains.pop().expect("one log has one format"),
+        lines: total.into_inner(),
+        minutes: minutes.into_inner().expect("no thread panicked").len(),
+    })
 }
 
 fn parse_blocks(
