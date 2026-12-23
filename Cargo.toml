@@ -3,7 +3,7 @@ resolver = "2"
 members = ["logscan-core", "logscan-cli", "logscan-mcp"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/zeeshanalico/logscan"
@@ -11,7 +11,7 @@ repository = "https://github.com/zeeshanalico/logscan"
 [workspace.dependencies]
 # crates.io ignores `path`, so the version is what published crates resolve. Keep it equal to
 # `workspace.package.version`.
-logscan-core = { path = "logscan-core", version = "0.1.1" }
+logscan-core = { path = "logscan-core", version = "0.1.2" }
 
 [profile.release]
 lto = true

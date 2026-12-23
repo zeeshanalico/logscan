@@ -4,7 +4,7 @@ order: 7
 ---
 # logscan options reference
 
-logscan has three commands: `summarize` groups a log into patterns, `show` prints the real lines behind one pattern, and `generate` writes a sample log. This page explains every option in version 0.1.1.
+logscan has three commands: `summarize` groups a log into patterns, `show` prints the real lines behind one pattern, and `generate` writes a sample log. This page explains every option in version 0.1.2.
 
 ## logscan summarize
 

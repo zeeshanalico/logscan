@@ -30,7 +30,7 @@ The package is called `logscan-cli`, and the command it installs is `logscan`:
 
 ```console
 $ logscan --version
-logscan 0.1.1
+logscan 0.1.2
 ```
 
 To let an AI agent use logscan by itself, install the MCP server too. See [Use logscan with Claude Code](claude-code-mcp.md).

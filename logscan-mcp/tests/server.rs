@@ -90,6 +90,20 @@ async fn summarize_then_show_finds_the_panic() {
     client.cancel().await.unwrap();
 }
 
+/// Windows PowerShell 5.1 writes this for `>`.
+#[tokio::test]
+async fn utf16_log_is_read() {
+    let mut log = NamedTempFile::new().unwrap();
+    let content = "\u{feff}t INFO started\r\nt FATAL worker panic\r\n";
+    let bytes: Vec<u8> = content.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    log.write_all(&bytes).unwrap();
+
+    let client = connect().await;
+    let result = call(&client, "summarize", json!({ "file": log.path() })).await;
+    assert!(text(&result).contains("!! t FATAL worker panic\n"));
+    client.cancel().await.unwrap();
+}
+
 #[tokio::test]
 async fn show_returns_the_requested_number_of_lines() {
     let log = sample_log();

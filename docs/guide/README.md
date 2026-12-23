@@ -46,4 +46,4 @@ A database timeout, a failed login token and three crashes stand out, and nobody
 - **You need charts, alerts or months of history.** Use a log platform. logscan reads one file or stream at a time and stores nothing.
 - **You need to know when errors spiked.** logscan counts patterns but doesn't read timestamps.
 
-The output in this guide comes from logscan 0.1.1 on Linux. Version 0.1.0 groups some logs differently, so [update it](install.md#update-or-remove-it) if your results don't match.
+The output in this guide comes from logscan 0.1.2 on Linux. Version 0.1.0 groups some logs differently, so [update it](install.md#update-or-remove-it) if your results don't match.
