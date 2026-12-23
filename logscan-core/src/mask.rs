@@ -14,10 +14,15 @@
 //! | `ip=10.0.4.17:8443`    | `ip=<IP>:<NUM>`        |
 //! | `550e8400-e29b-41d4-…` | `<HEX>`                |
 //! | `replica-3`            | `<ID>`                 |
+//! | `18:01:47,978`         | `<NUM>:<NUM>:<NUM>`    |
 //!
 //! Commas separate values unless the whole comma-joined run is a number with
 //! thousands separators. A list that happens to look like one (`80,443`) is
 //! indistinguishable from it and is masked as a single number.
+//!
+//! The comma after the seconds of a time is a decimal comma, as log4j and Python's `logging`
+//! write it. Read as thousands, `47,978` would be one number but `07,978` two, and the same
+//! message would end up in two patterns.
 //!
 //! Tokens without digits are returned borrowed (no allocation), which is the
 //! common case and keeps this hot path cheap.
@@ -43,21 +48,29 @@ pub fn mask_token(tok: &str) -> Cow<'_, str> {
     let mut seg_start = 0;
     for (i, ch) in tok.char_indices() {
         if is_separator(ch) {
-            mask_segment(&tok[seg_start..i], &mut out);
+            mask_segment(&tok[..seg_start], &tok[seg_start..i], &mut out);
             out.push(ch);
             seg_start = i + ch.len_utf8();
         }
     }
-    mask_segment(&tok[seg_start..], &mut out);
+    mask_segment(&tok[..seg_start], &tok[seg_start..], &mut out);
     Cow::Owned(out)
 }
 
 /// Mask a segment that may still contain commas, either as thousands
-/// separators within one number or as separators between values.
-fn mask_segment(seg: &str, out: &mut String) {
+/// separators within one number, as a decimal comma after seconds or as separators between
+/// values. `before` is the part of the token before the segment.
+fn mask_segment(before: &str, seg: &str, out: &mut String) {
     // Trailing commas are punctuation: `processed 1,204, skipped 3`.
     let body = seg.trim_end_matches(',');
-    if is_grouped_number(body) {
+    let after_minutes = body.as_bytes().get(2) == Some(&b',') && ends_with_minutes(before);
+    if after_minutes && is_decimal_comma(body) {
+        if body[3..].bytes().all(|b| b.is_ascii_digit()) {
+            out.push_str(NUM); // the usual case, without a copy
+        } else {
+            out.push_str(classify(&body.replace(',', ".")));
+        }
+    } else if !after_minutes && is_grouped_number(body) {
         out.push_str(NUM);
     } else {
         for (i, part) in body.split(',').enumerate() {
@@ -106,6 +119,24 @@ fn is_ipv4(s: &str) -> bool {
         }
     }
     parts == 4
+}
+
+/// Does the text end with the hours and minutes of a time, such as `18:01:`?
+fn ends_with_minutes(s: &str) -> bool {
+    matches!(
+        s.as_bytes(),
+        [.., h, b':', m1, m2, b':'] if [h, m1, m2].iter().all(|b| b.is_ascii_digit())
+    )
+}
+
+/// Two-digit seconds with a decimal comma, and perhaps a time zone: `47,978`, `07,978Z`, `47,978+0200`.
+fn is_decimal_comma(s: &str) -> bool {
+    s.split_once(',').is_some_and(|(seconds, fraction)| {
+        seconds.len() == 2
+            && seconds.bytes().all(|b| b.is_ascii_digit())
+            && fraction.starts_with(|c: char| c.is_ascii_digit())
+            && !fraction.contains(',')
+    })
 }
 
 /// A number with thousands separators: `1,204`, `-1,204,000.5`, `1,204ms`.
@@ -178,6 +209,33 @@ mod tests {
         assert_eq!(mask_token("a=1,b=204"), "a=<NUM>,b=<NUM>");
         assert_eq!(mask_token("10.0.4.17,200"), "<IP>,<NUM>");
         assert_eq!(mask_token(",5,,x,"), ",<NUM>,,x,");
+    }
+
+    #[test]
+    fn decimal_commas_in_times_mask_consistently() {
+        for t in [
+            "18:01:47,978",
+            "18:01:07,978",
+            "9:01:00,000",
+            "18:01:47.978",
+        ] {
+            assert_eq!(mask_token(t), "<NUM>:<NUM>:<NUM>", "token {t}");
+        }
+        assert_eq!(mask_token("[18:01:07,978]"), "[<NUM>:<NUM>:<NUM>]");
+        assert_eq!(mask_token("18:01:07,978,"), "<NUM>:<NUM>:<NUM>,");
+        for (a, b) in [
+            ("2026-12-04T18:01:47,978Z", "2026-12-04T18:01:07,012Z"),
+            ("18:01:47,978+0200", "18:01:07,012+0200"),
+            // Comma-separated columns after a time.
+            ("18:01:47,978,204", "18:01:07,978,204"),
+            ("18:01:47,978,INFO", "18:01:07,9,INFO"),
+        ] {
+            assert_eq!(mask_token(a), mask_token(b), "tokens {a} {b}");
+        }
+        assert_eq!(mask_token("18:01:47,INFO"), "<NUM>:<NUM>:<NUM>,INFO");
+        // Not after a time.
+        assert_eq!(mask_token("10.0.4.17:8080,8443"), "<IP>:<NUM>,<NUM>");
+        assert_eq!(mask_token("total:1,204"), "total:<NUM>");
     }
 
     #[test]
