@@ -11,6 +11,7 @@ logscan summarize app.log --max-tokens 600
 logscan summarize app.log --json           # structured output for tools and agents
 logscan show app.log <id> -n 10            # example lines for one pattern
 logscan diff app.log --since 15:10         # what is new or more common since 15:10
+logscan summarize /var/log/nginx           # all logs in a folder, also .gz, as one summary
 ```
 
 Part of the summary of that log:

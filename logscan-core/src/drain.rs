@@ -31,21 +31,29 @@
 //!
 //! ## Memory
 //!
-//! [`parse_reader`] does the same without loading the log. It reads the log twice, first to find
+//! [`parse_reader`] does the same without loading a large log. It goes through it twice, first to find
 //! the header, and keeps only a few chunks in memory at a time.
+//!
+//! ## Several files
+//!
+//! Every file is split into its own chunks. Chunks of files with the same kind of header are
+//! merged in one final Drain, and the others in one each. Templates that turn out the same are
+//! then added up, which mostly happens for JSON logs.
 
 use std::borrow::Cow;
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Cursor, Read, Seek};
 use std::sync::Arc;
 
 use crate::blocks::{Block, Blocks};
 use crate::fnv::Fnv;
-use crate::header::Header;
+use crate::header::{Formats, Header};
 use crate::json::read_json;
 use crate::mask::{mask_token, tokenize};
 use crate::sample::Sample;
 use crate::summary::Severity;
-use crate::timeline::{Moment, Slots, Tally, Timeline};
+use crate::timeline::{read_samples, Moment, Slots, Tally, Timeline};
 use crate::trace::{self, Trace};
 
 /// Placeholder for template positions that vary between lines.
@@ -89,7 +97,7 @@ pub struct Cluster {
     /// Lines that matched. More than `count` for stack traces: each is counted once, but has
     /// many lines.
     pub lines: u64,
-    /// 1-based line number where this pattern first appeared.
+    /// 1-based line number where this pattern first appeared, in its file.
     pub first_line: usize,
     /// The first few raw lines that matched, or whole stack traces.
     pub examples: Vec<String>,
@@ -102,10 +110,31 @@ pub struct Cluster {
     pub(crate) tally: Option<Tally>,
     /// Set for stack traces.
     pub(crate) trace: Option<TraceKind>,
+    pub(crate) places: Places,
+}
+
+/// The files that the lines of a cluster are from, as positions in [`Logs::files`]. It is empty
+/// while a file is being parsed.
+///
+/// [`Logs::files`]: crate::files::Logs::files
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Places {
+    pub counts: BTreeMap<usize, FileTally>,
+    /// The file that `Cluster::first_line` is in.
+    pub first: usize,
+    /// The file of each of `Cluster::examples`.
+    pub examples: Vec<usize>,
+}
+
+/// `Cluster::count` and `Cluster::lines` of one file.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FileTally {
+    pub count: u64,
+    pub lines: u64,
 }
 
 /// What stack traces must have in common to share a pattern.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct TraceKind {
     /// The types of the error and its cause.
     pub types: String,
@@ -114,6 +143,59 @@ pub(crate) struct TraceKind {
 }
 
 impl Cluster {
+    /// Say that everything in this cluster is from this file.
+    fn set_file(&mut self, file: usize) {
+        let tally = FileTally {
+            count: self.count,
+            lines: self.lines,
+        };
+        self.places = Places {
+            counts: BTreeMap::from([(file, tally)]),
+            first: file,
+            examples: vec![file; self.examples.len()],
+        };
+    }
+
+    /// Add the times and files of lines that were added to this cluster, and where they start.
+    /// Their examples must be added already.
+    fn add_origin(&mut self, first_line: usize, tally: Option<Tally>, places: Places) {
+        let time = |t: &Option<Tally>| t.as_ref().map(|t| t.first.instant());
+        let by_time = match (time(&self.tally), time(&tally)) {
+            (Some(mine), Some(theirs)) if self.places.first != places.first => theirs.cmp(&mine),
+            _ => Ordering::Equal,
+        };
+        let is_earlier = by_time
+            .then(places.first.cmp(&self.places.first))
+            .then(first_line.cmp(&self.first_line))
+            .is_lt();
+        if is_earlier {
+            self.first_line = first_line;
+            self.places.first = places.first;
+        }
+        for (file, more) in places.counts {
+            let mine = self.places.counts.entry(file).or_default();
+            mine.count += more.count;
+            mine.lines += more.lines;
+        }
+        let new_examples = (self.examples.len()).saturating_sub(self.places.examples.len());
+        let examples = places.examples.into_iter().take(new_examples);
+        self.places.examples.extend(examples);
+        match (&mut self.tally, tally) {
+            (Some(tally), Some(more)) => tally.merge(&more),
+            (None, more) => self.tally = more,
+            (Some(_), None) => {}
+        }
+    }
+
+    /// Add up two clusters with the same template.
+    fn merge(&mut self, other: Cluster, max_examples: usize) {
+        self.count += other.count;
+        self.lines += other.lines;
+        let room = max_examples.saturating_sub(self.examples.len());
+        self.examples.extend(other.examples.into_iter().take(room));
+        self.add_origin(other.first_line, other.tally, other.places);
+    }
+
     pub fn template_string(&self) -> String {
         self.template.join(" ")
     }
@@ -187,18 +269,22 @@ impl Drain {
         self.add_entries(lines, first_line_no, |_, _| true);
     }
 
-    /// Like [`Drain::add_lines`], and also count the lines in their slots of time.
+    /// Like [`Drain::add_lines`], and also count the lines in their slots of time. `moments` is
+    /// `None` if the file has no times.
     fn add_timed_lines(
         &mut self,
         lines: &[&str],
         first_line_no: usize,
-        moments: &[Moment],
+        moments: Option<&[Moment]>,
         slots: &Slots,
     ) {
         self.add_entries(lines, first_line_no, |entry, i| {
-            let slot = slots.of(moments[i]);
-            let mut tally = Tally::new(moments[i], slots.len());
-            tally.add(moments[i], slot, entry.lines);
+            let Some(moment) = moments.map(|moments| moments[i]) else {
+                return slots.examples_from == 0;
+            };
+            let slot = slots.of(moment);
+            let mut tally = Tally::new(moment, slots.len());
+            tally.add(moment, slot, entry.lines);
             entry.tally = Some(tally);
             slot >= slots.examples_from
         });
@@ -257,6 +343,7 @@ impl Drain {
             first_line: c.first_line,
             tally: c.tally,
             trace: c.trace,
+            places: c.places,
         };
         self.add(entry, &examples);
     }
@@ -264,8 +351,7 @@ impl Drain {
     /// Finish and return clusters, most frequent first.
     pub fn into_clusters(mut self) -> Vec<Cluster> {
         self.clusters.retain(|c| c.count > 0); // see `merge_variants`
-        self.clusters
-            .sort_by(|a, b| b.count.cmp(&a.count).then(a.first_line.cmp(&b.first_line)));
+        sort(&mut self.clusters);
         self.clusters
     }
 
@@ -319,17 +405,13 @@ impl Drain {
                 }
                 c.count += entry.count;
                 c.lines += entry.lines;
-                c.first_line = c.first_line.min(entry.first_line);
                 for ex in examples {
                     if c.examples.len() >= config.max_examples {
                         break;
                     }
                     c.examples.push((*ex).to_string());
                 }
-                match (&mut c.tally, entry.tally) {
-                    (Some(mine), Some(more)) => mine.merge(&more),
-                    (mine, more) => *mine = mine.take().or(more),
-                }
+                c.add_origin(entry.first_line, entry.tally, entry.places);
             }
             None => {
                 bucket.clusters.push(clusters.len());
@@ -348,6 +430,7 @@ impl Drain {
                         .collect(),
                     tally: entry.tally,
                     trace: entry.trace,
+                    places: entry.places,
                 });
                 if too_many {
                     self.merge_variants(key);
@@ -367,6 +450,7 @@ impl Drain {
                 examples: std::mem::take(&mut old.examples),
                 tally: old.tally.take(),
                 trace: old.trace.take(),
+                places: std::mem::take(&mut old.places),
                 ..*old
             };
             old.count = 0; // left out by `into_clusters`
@@ -384,6 +468,7 @@ struct Entry<'a> {
     first_line: usize,
     tally: Option<Tally>,
     trace: Option<TraceKind>,
+    places: Places,
 }
 
 impl<'a> Entry<'a> {
@@ -405,6 +490,7 @@ impl<'a> Entry<'a> {
             first_line: line_no,
             tally: None,
             trace,
+            places: Places::default(),
         }
     }
 
@@ -430,6 +516,11 @@ impl<'a> Entry<'a> {
         });
         entry
     }
+}
+
+/// Most frequent first.
+fn sort(clusters: &mut [Cluster]) {
+    clusters.sort_by_key(|c| (Reverse(c.count), c.places.first, c.first_line));
 }
 
 fn own(tokens: Vec<Cow<str>>) -> Vec<Cow<'static, str>> {
@@ -499,56 +590,92 @@ pub fn parse_parallel(text: &str, config: &Config) -> Vec<Cluster> {
 /// Like [`parse_parallel`], for the raw bytes of a log that may be larger than memory. They are
 /// decoded like [`decode`](crate::decode()) does.
 pub fn parse_reader(input: impl Read + Seek + Send, config: &Config) -> io::Result<Vec<Cluster>> {
-    let mut blocks = Blocks::new(input, config.chunk_lines);
-    let sample = Sample::read(&mut blocks)?;
-    parse_blocks(&mut blocks, &sample, config, |drain, block| {
-        let first_line = block.first_line;
-        let text = block.into_text();
-        drain.add_lines(&text.lines().collect::<Vec<_>>(), first_line + 1);
+    parse_logs(&mut Blocks::new(input, config.chunk_lines), config)
+}
+
+pub(crate) fn parse_logs(blocks: &mut Blocks, config: &Config) -> io::Result<Vec<Cluster>> {
+    let samples = read_samples(blocks)?;
+    parse_blocks(blocks, &samples, config, |drain, block| {
+        let lines: Vec<&str> = block.text.lines().collect();
+        drain.add_lines(&lines, block.first_line + 1);
     })
 }
 
-/// Like [`parse_reader`], with a [`Tally`] for every cluster. The sample and the timeline must
-/// come from the same blocks.
-pub(crate) fn parse_timed<R: Read + Seek + Send>(
-    blocks: &mut Blocks<R>,
-    sample: &Sample,
+/// Like [`parse_logs`], with a [`Tally`] for every cluster with lines from a file with times.
+/// The samples and the timeline must come from the same blocks.
+pub(crate) fn parse_timed(
+    blocks: &mut Blocks,
+    samples: &[Sample],
     config: &Config,
     timeline: &Timeline,
     slots: &Slots,
 ) -> io::Result<Vec<Cluster>> {
-    parse_blocks(blocks, sample, config, |drain, block| {
-        let first_line = block.first_line;
-        let mut clock = timeline.clock(block.index);
-        let text = block.into_text();
-        let lines: Vec<&str> = text.lines().collect();
-        let moments: Vec<Moment> = lines.iter().map(|line| clock.read(line)).collect();
-        drain.add_timed_lines(&lines, first_line + 1, &moments, slots);
+    parse_blocks(blocks, samples, config, |drain, block| {
+        let mut clock = timeline.clock(block.file, block.index);
+        let lines: Vec<&str> = block.text.lines().collect();
+        let moments: Option<Vec<Moment>> = clock
+            .as_mut()
+            .map(|clock| lines.iter().map(|line| clock.read(line)).collect());
+        drain.add_timed_lines(&lines, block.first_line + 1, moments.as_deref(), slots);
     })
 }
 
-fn parse_blocks<R: Read + Seek + Send>(
-    blocks: &mut Blocks<R>,
-    sample: &Sample,
+fn parse_blocks(
+    blocks: &mut Blocks,
+    samples: &[Sample],
     config: &Config,
-    add_block: impl Fn(&mut Drain, Block) + Sync,
+    add_block: impl Fn(&mut Drain, &Block) + Sync,
 ) -> io::Result<Vec<Cluster>> {
-    let header = Arc::new(Header::detect(sample, config.prefix_depth));
-    let mut merged = Drain::with_header(config.clone(), header.clone());
+    let formats = Formats::detect(samples, config.prefix_depth);
+    let drain = |format: usize| Drain::with_header(config.clone(), formats.headers[format].clone());
+    let mut merged: Vec<Drain> = (0..formats.headers.len()).map(drain).collect();
     blocks.each(
         |block| {
-            let mut drain = Drain::with_header(config.clone(), header.clone());
+            let file = block.file;
+            let format = formats.of_file[file];
+            let mut drain = drain(format);
             add_block(&mut drain, block);
-            drain.into_clusters()
+            let mut clusters = drain.into_clusters();
+            clusters.iter_mut().for_each(|c| c.set_file(file));
+            (format, clusters)
         },
         // Chunks arrive in file order, so earliest examples and line numbers win.
-        |clusters| {
+        |(format, clusters)| {
             for cluster in clusters {
-                merged.add_cluster(cluster);
+                merged[format].add_cluster(cluster);
             }
         },
     )?;
-    Ok(merged.into_clusters())
+    let parts = merged.into_iter().map(Drain::into_clusters).collect();
+    Ok(combine(parts, config.max_examples))
+}
+
+/// Add up clusters from different formats that have the same template, so the same id.
+fn combine(mut parts: Vec<Vec<Cluster>>, max_examples: usize) -> Vec<Cluster> {
+    if parts.len() < 2 {
+        return parts.pop().unwrap_or_default();
+    }
+    let mut clusters: Vec<Cluster> = Vec::new();
+    let key = |c: &Cluster| {
+        let severity = (c.flagged, c.warning);
+        (c.template.clone(), severity, c.trace.clone())
+    };
+    let mut known: HashMap<_, usize> = HashMap::new();
+    for part in parts {
+        let mut new = Vec::new();
+        for c in part {
+            match known.get(&key(&c)) {
+                Some(&i) => clusters[i].merge(c, max_examples),
+                None => new.push(c),
+            }
+        }
+        for c in new {
+            known.entry(key(&c)).or_insert(clusters.len());
+            clusters.push(c);
+        }
+    }
+    sort(&mut clusters);
+    clusters
 }
 
 #[cfg(test)]

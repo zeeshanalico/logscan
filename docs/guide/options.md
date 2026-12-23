@@ -4,13 +4,13 @@ order: 7
 ---
 # logscan options reference
 
-logscan has four commands: `summarize` groups a log into patterns, `diff` compares it before and after a time, `show` prints the real lines behind one pattern, and `generate` writes a sample log. This page explains every option. `diff`, `--times` and `show --since` need version 0.2.0 or newer.
+logscan has four commands: `summarize` groups a log into patterns, `diff` compares it before and after a time, `show` prints the real lines behind one pattern, and `generate` writes a sample log. This page explains every option. `diff`, `--times` and `show --since` need version 0.2.0 or newer. Several files, folders and `.gz` files need 0.3.0 or newer.
 
 ## logscan summarize
 
-`logscan summarize [OPTIONS] <FILE>`
+`logscan summarize [OPTIONS] <FILE>...`
 
-`<FILE>` is the log to read. Use `-` to read from a pipe.
+`<FILE>` is the log to read, plain or gzip. Use `-` to read from a pipe. You can give several files, and folders to read all logs in them. [Analyze several log files at once](analyze-several-log-files.md) explains the output.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -19,11 +19,11 @@ logscan has four commands: `summarize` groups a log into patterns, `diff` compar
 | `--json` | off | Print JSON for scripts and other tools |
 | `--times` | off | Show when each pattern was first and last written, and its lines over time. See [an example](what-changed-since-a-deploy.md#see-when-each-pattern-was-written) |
 | `--stats` | off | Also print the time taken, to stderr |
-| `--sequential` | off | Use one CPU core and load the whole log into memory. Only useful for comparing speed, and not available with `--times` |
+| `--sequential` | off | Use one CPU core and load the whole log into memory. Only useful for comparing speed, and not available with `--times` or several files |
 
 ## logscan diff
 
-`logscan diff [OPTIONS] --since <TIME> <FILE>`
+`logscan diff [OPTIONS] --since <TIME> <FILE>...`
 
 This lists the patterns that are new or more common since a time. [See what changed after a deploy](what-changed-since-a-deploy.md) explains the output and how to write the time.
 
@@ -36,9 +36,9 @@ This lists the patterns that are new or more common since a time. [See what chan
 
 ## logscan show
 
-`logscan show [OPTIONS] <FILE> <ID>`
+`logscan show [OPTIONS] <FILE>... <ID>`
 
-`<ID>` is a pattern id from `summarize` or `diff`, with or without the brackets.
+Give the same files as for `summarize` or `diff`, or the ids can differ. `<ID>` is a pattern id from `summarize` or `diff`, with or without the brackets.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -114,6 +114,15 @@ This is one entry of `rare`:
 
 A [stack trace](find-why-an-app-crashed.md) also has a `location`, the line of code that caused the error. Its `count` is the number of crashes, and `percent` the share of the log's lines that they take up.
 
+With several files or a folder, there are more fields:
+
+| Field | Meaning |
+|---|---|
+| `files` | The number of files (`count`), the ones with the most lines (`list`, each with `path` and `lines`), and the lines in the others (`other_lines`) |
+| `files` of a pattern | The file that `first_line` is in (`first`), how many files have the pattern (`count`), and up to 5 that have it most often (`most`, each with `path` and `count`) |
+
+`notes` lists what you should know about how the logs were read, such as files that were left out. It is missing if there is nothing to say. Both fields are in the output of `diff` too.
+
 With `--times`, the object has a `times` field with the time span of the log (`first`, `last`), and where its counts start and how long each one is (`counts_from`, `counts_seconds`). Each pattern has a `times` field with its `first` and `last` time and its `counts`.
 
 `logscan diff --json` prints these fields:
@@ -133,5 +142,5 @@ Each pattern has `id`, `template`, `flagged`, `example` and `location` as above,
 | Code | Meaning |
 |---|---|
 | 0 | It worked, whether or not the log contains errors |
-| 1 | The file couldn't be read, no pattern has that id, the similarity is out of range, or the log's times can't be used |
+| 1 | A file couldn't be read, no pattern has that id, the similarity is out of range, or the log's times can't be used |
 | 2 | An option is wrong or missing |

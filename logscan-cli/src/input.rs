@@ -1,32 +1,44 @@
-//! Opens the log that a command reads.
+//! Opens the logs that a command reads.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use logscan_core::Logs;
 
 /// Keep this much of piped input in memory, and move it to a temporary file if there is more.
 const MAX_PIPED_BYTES: usize = 64 << 20;
 
 /// A log that can be read more than once.
-pub trait Log: Read + Seek + Send {}
+trait Log: Read + Seek + Send {}
 
 impl<T: Read + Seek + Send> Log for T {}
 
-/// Open a log file, or stdin if the path is `-`.
-pub fn open(path: &Path) -> Result<Box<dyn Log>> {
-    if path.as_os_str() == "-" {
-        return keep(io::stdin().lock(), MAX_PIPED_BYTES).context("reading stdin");
+/// Open log files and folders of them. The path `-` is stdin.
+pub fn open(paths: &[PathBuf]) -> Result<Logs<'static>> {
+    let mut logs = Logs::default();
+    for path in paths {
+        if path.as_os_str() == "-" {
+            let input = keep(io::stdin().lock(), MAX_PIPED_BYTES).context("reading stdin")?;
+            logs.add_reader("stdin", input).context("reading stdin")?;
+        } else {
+            add(&mut logs, path).with_context(|| format!("reading {}", path.display()))?;
+        }
     }
-    let reading = || format!("reading {}", path.display());
-    let file = File::open(path).with_context(reading)?;
-    if file.metadata().with_context(reading)?.is_file() {
-        Ok(Box::new(file))
+    Ok(logs)
+}
+
+fn add(logs: &mut Logs, path: &Path) -> Result<()> {
+    let meta = fs::metadata(path)?;
+    if meta.is_file() || meta.is_dir() {
+        logs.add_path(path)?;
     } else {
         // Such as a named pipe, or `<(zcat app.log.gz)` in a shell.
-        keep(file, MAX_PIPED_BYTES).with_context(reading)
+        let input = keep(File::open(path)?, MAX_PIPED_BYTES)?;
+        logs.add_reader(path.display().to_string(), input)?;
     }
+    Ok(())
 }
 
 /// Keep input that can be read only once. The operating system deletes the temporary file when

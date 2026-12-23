@@ -178,7 +178,7 @@ async fn bad_input_is_a_tool_error_and_the_server_survives() {
         (
             "summarize",
             json!({ "file": dir.path() }),
-            "not a regular file",
+            "no log files in this folder",
         ),
         (
             "summarize",
@@ -198,5 +198,29 @@ async fn bad_input_is_a_tool_error_and_the_server_survives() {
 
     let result = call(&client, "summarize", json!({ "file": log.path() })).await;
     assert_ne!(result.is_error, Some(true));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn several_files_are_read_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let [api, web] = ["api.log", "web.log"].map(|name| dir.path().join(name));
+    std::fs::write(&api, "INFO started\nINFO ready\n").unwrap();
+    std::fs::write(&web, "FATAL worker panic\n").unwrap();
+    let client = connect().await;
+
+    for args in [
+        json!({ "files": [&api, &web] }),
+        json!({ "files": [dir.path()] }),
+        json!({ "files": dir.path() }),
+        json!({ "file": dir.path() }),
+    ] {
+        let result = call(&client, "summarize", args).await;
+        let text = text(&result);
+        assert!(text.starts_with("3 lines in 2 files"), "{text}");
+        assert!(text.contains("of web.log  !! FATAL worker panic"), "{text}");
+    }
+    let result = call(&client, "summarize", json!({ "files": [] })).await;
+    assert_eq!(result.is_error, Some(true));
     client.cancel().await.unwrap();
 }

@@ -20,9 +20,14 @@
 //!
 //! A line skips as much of the header as it has. In a log where most lines are `INFO` and a few
 //! are something else than a level, those still skip the timestamp before it.
+//!
+//! Files that are analyzed together may have different headers. [`Formats`] finds out which files
+//! share one, so that their lines can share patterns.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::drain::WILDCARD;
 use crate::fnv::Fnv;
@@ -102,16 +107,13 @@ pub(crate) struct Header {
 impl Header {
     /// Find the header of a log. `depth` is `Config::prefix_depth`.
     pub fn detect(sample: &Sample, depth: usize) -> Self {
-        // JSON lines are left out, because they are already reduced to their level and message.
-        // So are most lines of a stack trace, because it is reduced to its first lines.
-        let sample: Vec<Tokens> = sample
-            .lines()
-            .filter(|line| !trace::is_part(line) && tokenize_json(line).is_none())
-            .map(tokenize)
-            .filter(|tokens| !tokens.is_empty())
-            .collect();
+        let lines = text_lines(sample);
+        Header::new(columns(&lines), &lines, depth)
+    }
+
+    fn new(columns: Vec<Column>, sample: &[Tokens], depth: usize) -> Self {
         let mut header = Header {
-            columns: columns(&sample),
+            columns,
             variable: HashSet::new(),
         };
         if header.columns.is_empty() {
@@ -119,7 +121,7 @@ impl Header {
         }
         for d in 0..depth {
             let mut next_words: HashMap<u64, (usize, HashSet<&str>)> = HashMap::new();
-            for line in &sample {
+            for line in sample {
                 let skip = header.skip(line);
                 let Some(word) = line.get(skip + d).filter(|_| skip > 0) else {
                     continue;
@@ -176,6 +178,97 @@ impl Header {
         }
         h.finish()
     }
+}
+
+/// The headers of files that are analyzed together.
+pub(crate) struct Formats {
+    pub headers: Vec<Arc<Header>>,
+    /// Which header each file has.
+    pub of_file: Vec<usize>,
+}
+
+impl Formats {
+    pub fn detect(samples: &[Sample], depth: usize) -> Self {
+        let lines: Vec<Vec<Tokens>> = samples.iter().map(text_lines).collect();
+        let mut own: Vec<Vec<Column>> = lines.iter().map(|lines| columns(lines)).collect();
+        // A log whose messages all look alike shows little or nothing of its header, so start
+        // with those that show the most.
+        let mut order: Vec<usize> = (0..samples.len()).collect();
+        order.sort_by_key(|&file| Reverse((own[file].len(), lines[file].len())));
+
+        let mut formats: Vec<(Vec<Column>, Vec<Tokens>)> = Vec::new();
+        let mut of_file = vec![0; samples.len()];
+        for file in order {
+            let own = std::mem::take(&mut own[file]);
+            let same = formats.iter().enumerate().find_map(|(i, (columns, _))| {
+                let columns = if own.len() < columns.len() && fits(columns, &lines[file]) {
+                    columns.clone()
+                } else {
+                    combine(columns, &own)?
+                };
+                Some((i, columns))
+            });
+            let format = match same {
+                Some((i, columns)) => {
+                    formats[i].0 = columns;
+                    i
+                }
+                None => {
+                    formats.push((own, Vec::new()));
+                    formats.len() - 1
+                }
+            };
+            formats[format].1.extend(lines[file].iter().cloned());
+            of_file[file] = format;
+        }
+        let headers = formats
+            .into_iter()
+            .map(|(columns, lines)| Arc::new(Header::new(columns, &lines, depth)))
+            .collect();
+        Formats { headers, of_file }
+    }
+}
+
+/// Do nearly all lines have all these columns? A log can be too short or too uniform to show its
+/// header by itself.
+fn fits(columns: &[Column], lines: &[Tokens]) -> bool {
+    let has_all = |line: &&Tokens| {
+        line.len() > columns.len() && columns.iter().zip(*line).all(|(c, t)| c.matches(t))
+    };
+    let n = lines.iter().filter(has_all).count();
+    n > 0 && n as f64 >= NEARLY_ALL * lines.len() as f64
+}
+
+/// The header of two logs together, if theirs differ only in a few words, such as the host.
+fn combine(a: &[Column], b: &[Column]) -> Option<Vec<Column>> {
+    let same = a.iter().zip(b).filter(|(a, b)| a == b).count();
+    if a.len() != b.len() || same * 2 < a.len() {
+        return None;
+    }
+    let columns = a.iter().zip(b).map(|(a, b)| match (a, b) {
+        (a, b) if a == b => Some(a.clone()),
+        (Column::Level, Column::Word(w)) | (Column::Word(w), Column::Level) => {
+            is_level(w).then_some(Column::Level)
+        }
+        (Column::Word(a), Column::Word(b)) if is_level(a) || is_level(b) => {
+            (is_level(a) && is_level(b)).then_some(Column::Level)
+        }
+        (Column::Level, _) | (_, Column::Level) => None,
+        _ => Some(Column::Field),
+    });
+    columns.collect()
+}
+
+/// The tokens of the lines that can have a header. JSON lines are left out, because they are
+/// already reduced to their level and message. So are most lines of a stack trace, because it is
+/// reduced to its first lines.
+fn text_lines(sample: &Sample) -> Vec<Tokens<'_>> {
+    sample
+        .lines()
+        .filter(|line| !trace::is_part(line) && tokenize_json(line).is_none())
+        .map(tokenize)
+        .filter(|tokens| !tokens.is_empty())
+        .collect()
 }
 
 pub(crate) fn is_level(token: &str) -> bool {
@@ -313,6 +406,50 @@ mod tests {
                     {\"level\":\"info\",\"msg\":\"job done\"}\n\
                     {\"level\":\"info\",\"msg\":\"cache is warm\"}\n";
         assert_eq!(header(text), "");
+    }
+
+    /// The format of each of these logs, which have a few messages after the header.
+    fn formats(headers: &[&str]) -> Vec<usize> {
+        let samples: Vec<Sample> = headers
+            .iter()
+            .map(|header| {
+                Sample::of(&format!(
+                    "{header} started\n{header} listening on port 80\n{header} cache warmed up\n"
+                ))
+            })
+            .collect();
+        Formats::detect(&samples, 2).of_file
+    }
+
+    #[test]
+    fn files_that_differ_in_a_name_share_a_header() {
+        let hosts = ["06:55:46 up web app:", "06:55:47 up db app:"];
+        assert_eq!(formats(&hosts), [0, 0]);
+        assert_eq!(formats(&["06:55:46 INFO", "06:55:46 ERROR"]), [0, 0]);
+        // Nothing in common, or not the same length.
+        assert_eq!(formats(&["web", "db"]), [0, 1]);
+        assert_eq!(formats(&["06:55:46 INFO", "06:55:46"]), [0, 1]);
+        assert_eq!(formats(&["06:55:46 INFO", "06:55:46 web"]), [0, 1]);
+    }
+
+    #[test]
+    fn a_file_too_short_to_show_its_header_uses_that_of_another() {
+        let long = "06:55:46 INFO up\n06:55:46 INFO port 80\n06:55:46 INFO cache warmed up\n";
+        let samples = ["06:55:46 INFO bye now\n", long, "at main.rs\n", ""].map(Sample::of);
+        let formats = Formats::detect(&samples, 2);
+        assert_eq!(formats.of_file[0], formats.of_file[1]);
+        assert_ne!(formats.of_file[2], formats.of_file[1]);
+    }
+
+    /// The first file has only two kinds of messages, so no header that can be told from them.
+    #[test]
+    fn a_long_file_of_similar_lines_uses_the_header_of_another() {
+        let similar = "06:55:46 INFO api: GET /users 200\n06:55:46 INFO api: up\n".repeat(50);
+        let varied = "06:55:46 INFO api: GET /users 200\n06:55:46 INFO api: up\n\
+                      06:55:46 INFO api: cache warmed up fully now\n";
+        let formats = Formats::detect(&[similar.as_str(), varied].map(Sample::of), 2);
+        assert_eq!(formats.of_file, [0, 0]);
+        assert_eq!(formats.headers[0].columns.len(), 3);
     }
 
     #[test]

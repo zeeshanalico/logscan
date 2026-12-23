@@ -57,6 +57,7 @@ cargo build --release
 ./target/release/logscan summarize app.log --json            # structured output for tools/agents
 ./target/release/logscan show app.log <id> -n 10             # drill into one pattern
 ./target/release/logscan diff app.log --since 15:10          # what is new or more common since 15:10
+./target/release/logscan summarize /var/log/nginx            # all logs in a folder, also .gz, as one summary
 ```
 
 ## Use it from an AI agent (MCP)
@@ -91,12 +92,12 @@ Then ask, for example, *"Summarize /var/log/app.log and show me the rare errors.
 
 | Tool | Arguments (default) |
 |---|---|
-| `summarize` | `file`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `times` (false) |
-| `diff` | `file`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false) |
-| `show` | `file`, `id`, `count` (5), `since` (none), `similarity` (0.5) |
+| `summarize` | `files`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `times` (false) |
+| `diff` | `files`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false) |
+| `show` | `files`, `id`, `count` (5), `since` (none), `similarity` (0.5) |
 
-Arguments mean the same as in the CLI, and pattern ids work in both. Two differences: `file` can't
-be `-`, because stdin carries the protocol, and it must be a regular file. Prefer absolute paths:
+Arguments mean the same as in the CLI, and pattern ids work in both. `files` takes files,
+also gzip ones, and folders of logs. It can't have `-`, because stdin carries the protocol. Prefer absolute paths:
 relative ones resolve against the directory the client started the server in. The server only reads
 files, but it can read any file your user account can.
 
@@ -142,6 +143,17 @@ Timestamps are read only for these two options and `show --since`
 ([`stamp.rs`](logscan-core/src/stamp.rs), [`timeline.rs`](logscan-core/src/timeline.rs)). Each pattern
 then counts its lines per slot of time while the log is parsed, so ids are the same as in a plain summary
 ([`compare.rs`](logscan-core/src/compare.rs)).
+
+## Several files
+
+`logscan summarize logs/` reads all logs in a folder, also rotated `.gz` ones, and says which file each
+pattern is in. [The guide](docs/guide/analyze-several-log-files.md) has an example.
+
+- **Files with the same header share patterns.** The header is found for each file, and files whose headers
+  match, or differ only in a word such as the host, are merged in one Drain ([`header.rs`](logscan-core/src/header.rs)).
+- **gzip is unpacked in memory**, and again in every pass if the logs are larger than 128 MB together, but never to disk ([`files.rs`](logscan-core/src/files.rs)).
+- **The oldest file is read first**, going by the timestamps in a sample of each. Every command does this, so
+  that ids are the same in all of them ([`timeline.rs`](logscan-core/src/timeline.rs)).
 
 ## JSON logs
 
@@ -211,6 +223,7 @@ There is also a criterion benchmark on a different 500k-line input: `cargo bench
 - [x] `diff --since <time>`: patterns that are new or spiking after a deploy
 - [x] Timestamp parsing and per-pattern rate over time
 - [x] Streaming for multi-GB files
+- [x] Several files, folders and `.gz` in one summary
 - [x] Auto-detect JSON logs and group by level and message
 - [x] GitHub Actions CI: fmt, clippy, test
 

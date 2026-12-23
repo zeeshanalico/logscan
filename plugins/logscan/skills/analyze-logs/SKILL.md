@@ -13,29 +13,33 @@ Prefer them to `grep` on a big log, because `grep` only finds errors you already
 ## 1. Find the log
 
 Use the file the user named. Otherwise look for it: the project's log folder and logging config, then
-the usual places for the platform. If several files could be the one, prefer the one written around
-the time of the problem, and say which you chose.
+the usual places for the platform.
 
-`summarize` reads regular, uncompressed files only. Save other sources to a temporary file first, for
-example:
+If `summarize` has a `files` argument, it takes several files at once, also `.gz` ones, and whole folders
+of logs. Pass everything that covers the time of the problem, such as the logs of each service, because the
+cause is often in another file than the error. In older versions, the argument is `file` and takes one
+uncompressed file. Choose the one written around the time of the problem, and say which you chose.
+
+Save other sources to a temporary file first, for example:
 
 - `docker logs <container> > /tmp/app.log 2>&1`
 - `journalctl -u <service> --since "2 hours ago" > /tmp/app.log`
 - `kubectl logs <pod> --previous > /tmp/app.log` (the run that crashed, not the restarted one)
-- `gzip -dc app.log.1.gz > /tmp/app.log`
+- `gzip -dc app.log.1.gz > /tmp/app.log` (only for older versions)
 
 If the log is under about 200 lines, just read it. logscan adds nothing there. If there is no log, say
 so and suggest how to capture one. Don't guess at a cause.
 
 ## 2. Summarize
 
-Call `summarize` with the absolute path. In the result:
+Call `summarize` with absolute paths. In the result:
 
 - `!!` marks patterns that look like errors.
 - **Rare** patterns are often the most useful. A crash usually appears once, not thousands of times.
-- `first at line N` says where the pattern first appears.
+- `first at line N` says where the pattern first appears, and `of api.log` in which file. `in 3 files` means
+  that several files have it.
 - `caused at` names the line of the user's code that caused a crash. The whole stack trace is one entry
-  then. Versions up to 0.2.0 list every line of a stack trace separately.
+  then. Versions before 0.3.0 list every line of a stack trace separately.
 - Placeholders such as `<NUM>`, `<IP>` and `<*>` stand for the parts that vary.
 - `…` near the start of a line stands for the rest of a long header. `show` prints lines in full.
 
@@ -51,7 +55,7 @@ clock, often UTC, so convert the user's local time first and check the `Since:` 
 
 ## 3. Drill down
 
-1. Call `show` with the pattern's id to see raw lines with their real values and timestamps.
+1. Call `show` with the same files and the pattern's id to see raw lines with their real values and timestamps.
 2. Read the lines around `first at line N` in the file itself, about 30 before and 30 after. What
    happened just before an error often explains it, and in older versions the stack trace continues after it.
 3. Look for the earliest error that explains the others. The loudest one is often a consequence: a

@@ -206,3 +206,68 @@ fn a_named_pipe_is_read_like_a_file() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.starts_with("1 lines -> 1 patterns"), "{stdout}");
 }
+
+#[test]
+fn files_and_folders_are_summarized_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("logs");
+    fs::create_dir(&folder).unwrap();
+    let day = |day: usize| -> String {
+        (0..60)
+            .map(|i| format!("2026-12-{day:02} 08:{i:02}:00 INFO job {i} done\n"))
+            .collect()
+    };
+    fs::write(
+        folder.join("app.log"),
+        day(5) + "2026-12-05 09:00:00 FATAL panic now\n",
+    )
+    .unwrap();
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+    gzip.write_all(day(4).as_bytes()).unwrap();
+    let packed = gzip.finish().unwrap();
+    fs::write(folder.join("app.log.1.gz"), &packed).unwrap();
+    fs::write(dir.path().join("web.log"), "2026-12-05 08:30:00 INFO up\n").unwrap();
+    let run = |args: &[&str]| {
+        let output = logscan().args(args).current_dir(&dir).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.success(), stderr.is_empty(), "{stderr}");
+        String::from_utf8(output.stdout).unwrap() + &stderr
+    };
+
+    let text = run(&["summarize", "web.log", "logs"]);
+    assert!(
+        text.starts_with("122 lines in 3 files -> 3 patterns"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("Drill down: logscan show web.log logs <id>\n"),
+        "{text}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&run(&["summarize", "web.log", "logs", "--json"])).unwrap();
+    assert_eq!(json["files"]["list"][0]["lines"], 60);
+    let id = json["rare"][0]["id"].as_str().unwrap();
+    let text = run(&["show", "web.log", "logs", id]);
+    assert!(
+        text.ends_with("  2026-12-05 09:00:00 FATAL panic now\n"),
+        "{text}"
+    );
+
+    let text = run(&["diff", "web.log", "logs", "--since", "2026-12-05"]);
+    assert!(
+        text.contains("60 lines") && text.contains("62 lines"),
+        "{text}"
+    );
+
+    // One gzip file looks like the file that is in it.
+    fs::write(dir.path().join("plain.log"), day(4)).unwrap();
+    let plain = run(&["summarize", "plain.log"]);
+    let gzip = run(&["summarize", "logs/app.log.1.gz"]);
+    assert_eq!(
+        plain.lines().next().unwrap(),
+        gzip.lines().next().unwrap(),
+        "{gzip}"
+    );
+    let text = run(&["summarize", "logs", "--sequential"]);
+    assert!(text.contains("reads only a single file"), "{text}");
+}

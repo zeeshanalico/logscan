@@ -23,3 +23,6 @@ tempfile = "3"
 # musl's allocator makes parallel parsing about 10x slower, see main.rs.
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = "3"
+
+[dev-dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

@@ -22,17 +22,18 @@
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::io::{Read, Seek};
+use std::io;
 use std::ops::Range;
 
 use serde::Serialize;
 
 use crate::blocks::Blocks;
-use crate::drain::{parse_timed, Cluster, Config};
+use crate::drain::{parse_logs, parse_timed, Cluster, Config};
+use crate::files::Logs;
 use crate::json::is_json;
-use crate::sample::Sample;
+use crate::places::{render_files, Files, Names, PatternFiles};
 use crate::stamp::SECOND;
-use crate::timeline::{LogError, Slots, Timeline};
+use crate::timeline::{read_samples, LogError, Slots, Timeline};
 use crate::trace;
 
 const ERROR_WORDS: &[&str] = &[
@@ -135,7 +136,11 @@ pub struct Pattern {
     pub template: String,
     pub count: u64,
     pub percent: f64,
+    /// 1-based line number where the pattern first appeared, in the file `files.first`.
     pub first_line: usize,
+    /// Set if several files were read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<PatternFiles>,
     /// The lines contain an error-like word (error, panic, timeout, ...), or a stack trace.
     pub flagged: bool,
     /// For a stack trace, the line of code that caused the error: of the frames that aren't in a
@@ -181,6 +186,15 @@ pub struct Summary {
     /// Set by [`summarize_with_times`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub times: Option<LogTimes>,
+    /// Set if several files were read, or a folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Files>,
+    /// What the reader should know about how the log was read, such as files that were left out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// Size of the log, unpacked. 0 if it was summarized with [`summarize`].
+    #[serde(skip)]
+    pub total_bytes: u64,
 }
 
 /// How [`render_text`] prints a pattern.
@@ -275,56 +289,104 @@ fn without_header<T: AsRef<str>>(tokens: &[T], header: &Range<usize>, keep: usiz
 
 pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
     let total: u64 = clusters.iter().map(|c| c.lines).sum();
-    let patterns = clusters.iter().map(|c| to_pattern(c, total)).collect();
-    pick(patterns, total, None, opts)
+    let patterns = clusters
+        .iter()
+        .map(|c| to_pattern(c, total, None))
+        .collect();
+    pick(patterns, total, Source::default(), opts)
+}
+
+/// Parse one or more logs and summarize them together. The logs are never loaded into memory.
+pub fn summarize_logs<'a>(
+    logs: impl Into<Logs<'a>>,
+    config: &Config,
+    opts: &SummaryOptions,
+) -> io::Result<Summary> {
+    let mut blocks = Blocks::new(logs, config.chunk_lines);
+    let clusters = parse_logs(&mut blocks, config)?;
+    Ok(summarize_blocks(&blocks, &clusters, None, opts))
 }
 
 /// Parse a log and summarize it, with the times at which each pattern was written.
 /// The log is the raw bytes of a file, which may be larger than memory, as for
 /// [`parse_reader`](crate::parse_reader).
 ///
-/// Fails if the log has no timestamps that can be read.
-pub fn summarize_with_times(
-    log: impl Read + Seek + Send,
+/// Fails if the log has no timestamps that can be read. If there are several logs, one of them
+/// must have some.
+pub fn summarize_with_times<'a>(
+    logs: impl Into<Logs<'a>>,
     config: &Config,
     opts: &SummaryOptions,
 ) -> Result<Summary, LogError> {
-    let mut blocks = Blocks::new(log, config.chunk_lines);
-    let sample = Sample::read(&mut blocks)?;
-    let timeline = Timeline::read(&mut blocks, &sample)?;
+    let mut blocks = Blocks::new(logs, config.chunk_lines);
+    let samples = read_samples(&mut blocks)?;
+    let timeline = Timeline::read(&mut blocks, &samples)?;
     let buckets = timeline.buckets();
     let slots = Slots::buckets(&buckets);
-    let clusters = parse_timed(&mut blocks, &sample, config, &timeline, &slots)?;
-
-    let total: u64 = clusters.iter().map(|c| c.lines).sum();
-    let patterns = clusters
-        .iter()
-        .map(|c| Pattern {
-            times: c.tally.as_ref().map(|t| PatternTimes {
-                first: timeline.format(t.first),
-                last: timeline.format(t.last),
-                counts: t.counts.clone(),
-            }),
-            ..to_pattern(c, total)
-        })
-        .collect();
+    let clusters = parse_timed(&mut blocks, &samples, config, &timeline, &slots)?;
     let log_times = LogTimes {
         first: timeline.format(timeline.first),
         last: timeline.format(timeline.last),
         counts_from: timeline.format(buckets.start),
         counts_seconds: buckets.width / SECOND,
     };
-    Ok(pick(patterns, total, Some(log_times), opts))
+    let times = Some((log_times, &timeline));
+    Ok(summarize_blocks(&blocks, &clusters, times, opts))
+}
+
+fn summarize_blocks(
+    blocks: &Blocks,
+    clusters: &[Cluster],
+    times: Option<(LogTimes, &Timeline)>,
+    opts: &SummaryOptions,
+) -> Summary {
+    let names = Names::of(blocks.logs());
+    let total: u64 = clusters.iter().map(|c| c.lines).sum();
+    let patterns = clusters
+        .iter()
+        .map(|c| Pattern {
+            times: times
+                .as_ref()
+                .zip(c.tally.as_ref())
+                .map(|((_, timeline), t)| PatternTimes {
+                    first: timeline.format(t.first),
+                    last: timeline.format(t.last),
+                    counts: t.counts.clone(),
+                }),
+            ..to_pattern(c, total, names.as_ref())
+        })
+        .collect();
+    let mut notes = blocks.logs().notes();
+    if let Some((_, timeline)) = &times {
+        notes.extend(timeline.notes.iter().cloned());
+    }
+    let source = Source {
+        times: times.map(|(log_times, _)| log_times),
+        files: names.map(|names| names.files(clusters, opts.max_tokens)),
+        notes,
+    };
+    Summary {
+        total_bytes: blocks.total_bytes(),
+        ..pick(patterns, total, source, opts)
+    }
+}
+
+/// What a summary says about the logs it is from.
+#[derive(Default)]
+struct Source {
+    times: Option<LogTimes>,
+    files: Option<Files>,
+    notes: Vec<String>,
 }
 
 /// Choose the patterns that fit the budget. `patterns` must be sorted like
 /// [`crate::Drain::into_clusters`] does.
-fn pick(
-    patterns: Vec<Pattern>,
-    total: u64,
-    times: Option<LogTimes>,
-    opts: &SummaryOptions,
-) -> Summary {
+fn pick(patterns: Vec<Pattern>, total: u64, source: Source, opts: &SummaryOptions) -> Summary {
+    let Source {
+        times,
+        files,
+        notes,
+    } = source;
     let n = patterns.len();
     // A stack trace has many lines, but that doesn't make it common.
     let is_rare = |i: usize| {
@@ -350,7 +412,9 @@ fn pick(
         .collect();
 
     // The first line, headings and the note on what was left out.
-    let header_cost = tokens(if times.is_some() { 330 } else { 200 });
+    let header_cost = tokens(
+        if times.is_some() { 330 } else { 200 } + render_files(files.as_ref(), &notes).len(),
+    );
     let budget = opts.max_tokens.saturating_sub(header_cost);
     let mut used = vec![false; n];
     let mut spent = 0;
@@ -417,10 +481,13 @@ fn pick(
         omitted_patterns: n - shown,
         estimated_tokens: spent + header_cost,
         times,
+        files,
+        notes,
+        total_bytes: 0,
     }
 }
 
-fn to_pattern(c: &Cluster, total: u64) -> Pattern {
+fn to_pattern(c: &Cluster, total: u64, names: Option<&Names>) -> Pattern {
     let template = c.template_string();
     Pattern {
         id: c.id(),
@@ -432,6 +499,7 @@ fn to_pattern(c: &Cluster, total: u64) -> Pattern {
         },
         count: c.count,
         first_line: c.first_line,
+        files: names.map(|names| names.pattern(c)),
         example: c.examples.first().map(|e| short_example(c, e)),
         template: truncate(&template, max_chars(c)),
         location: c.location().map(str::to_string),
@@ -472,9 +540,11 @@ fn cost(p: &Pattern, with_example: bool) -> usize {
     // Id, count, percent or first line, and padding.
     let mut chars = if with_example {
         let RareText { title, example } = &p.text.rare;
-        48 + title.len() + example.as_ref().map_or(0, |e| e.len() + 12)
+        let place = p.files.as_ref().map_or(0, |f| f.describe_first().len());
+        48 + place + title.len() + example.as_ref().map_or(0, |e| e.len() + 12)
     } else {
-        38 + p.text.template.len()
+        let place = p.files.as_ref().map_or(0, |f| f.describe().len() + 2);
+        38 + place + p.text.template.len()
     };
     chars += p.location.as_ref().map_or(0, |l| l.len() + 18);
     let mut digits = 0;
@@ -539,8 +609,13 @@ pub fn render_text(s: &Summary) -> String {
     let shown = s.frequent.len() + s.rare.len();
     let _ = writeln!(
         out,
-        "{} lines -> {} patterns (showing {}, ~{} tokens)",
+        "{} lines{} -> {} patterns (showing {}, ~{} tokens)",
         group_digits(s.total_lines),
+        match &s.files {
+            Some(files) if files.count == 1 => " in 1 file".to_string(),
+            Some(files) => format!(" in {} files", group_digits(files.count as u64)),
+            None => String::new(),
+        },
         s.total_patterns,
         shown,
         s.estimated_tokens
@@ -555,6 +630,7 @@ pub fn render_text(s: &Summary) -> String {
             short_time(&t.counts_from, t),
         );
     }
+    out.push_str(&render_files(s.files.as_ref(), &s.notes));
     let write_times = |out: &mut String, p: &Pattern| {
         let (Some(log), Some(t)) = (&s.times, &p.times) else {
             return;
@@ -573,10 +649,11 @@ pub fn render_text(s: &Summary) -> String {
         for p in &s.frequent {
             let _ = writeln!(
                 out,
-                "  [{}] {:>11}x {:>5.1}%  {}{}",
+                "  [{}] {:>11}x {:>5.1}%  {}{}{}",
                 p.id,
                 group_digits(p.count),
                 p.percent,
+                (p.files.as_ref()).map_or(String::new(), |f| f.describe() + "  "),
                 if p.flagged { "!! " } else { "" },
                 p.text.template
             );
@@ -590,10 +667,11 @@ pub fn render_text(s: &Summary) -> String {
         for p in &s.rare {
             let _ = writeln!(
                 out,
-                "  [{}] {:>11}x  first at line {}  {}{}",
+                "  [{}] {:>11}x  first at line {}{}  {}{}",
                 p.id,
                 group_digits(p.count),
                 group_digits(p.first_line as u64),
+                (p.files.as_ref()).map_or(String::new(), PatternFiles::describe_first),
                 if p.flagged { "!! " } else { "" },
                 p.text.rare.title
             );
@@ -669,6 +747,33 @@ pub fn render_examples(c: &Cluster) -> String {
     let _ = writeln!(out, "first seen at line {}\n", c.first_line);
     write_raw(&mut out, &c.examples);
     out
+}
+
+/// Raw example lines of one pattern, or `None` if no pattern has that id. `config.max_examples` is
+/// the number of lines.
+pub fn examples<'a>(
+    logs: impl Into<Logs<'a>>,
+    id: &str,
+    config: &Config,
+) -> io::Result<Option<String>> {
+    let mut blocks = Blocks::new(logs, config.chunk_lines);
+    let clusters = parse_logs(&mut blocks, config)?;
+    let Some(c) = clusters.iter().find(|c| c.id() == id) else {
+        return Ok(None);
+    };
+    let Some(names) = Names::of(blocks.logs()) else {
+        return Ok(Some(render_examples(c)));
+    };
+    let mut out = format!("[{id}] {}x  {}\n", c.count, c.template_string());
+    write_location(&mut out, c.location());
+    out.push_str(&format!(
+        "first seen at line {} of {}\n{}\n\n",
+        c.first_line,
+        names.pattern(c).first,
+        names.render_counts(c)
+    ));
+    names.write_examples(&mut out, c);
+    Ok(Some(out))
 }
 
 /// Lines to print of one stack trace. The end is often the server that called the program.
@@ -1028,5 +1133,126 @@ mod tests {
             (times.first.as_str(), times.counts.iter().sum::<u64>()),
             ("12:00:01", 2)
         );
+    }
+
+    fn logs(files: &[(&str, String)]) -> Logs<'static> {
+        let mut logs = Logs::default();
+        for (name, text) in files {
+            logs.add_reader(*name, Cursor::new(text.clone().into_bytes()))
+                .unwrap();
+        }
+        logs
+    }
+
+    #[test]
+    fn a_log_in_several_files_has_the_same_patterns_as_in_one() {
+        let text = log_with_times();
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        // Out of order, and the last line has no line break.
+        let parts = [&lines[500..], &lines[..200], &lines[200..500]].map(|part| part.concat());
+        let [c, a, b] = parts;
+        let parts = [
+            ("logs/3.log", c.trim_end().to_string()),
+            ("logs/1.log", a),
+            ("logs/2.log", b),
+        ];
+        let (config, opts) = (Config::default(), SummaryOptions::default());
+        let describe = |s: &Summary| {
+            let patterns = s.frequent.iter().chain(&s.rare);
+            let mut all: Vec<_> = patterns
+                .map(|p| {
+                    let counts = p.times.as_ref().map(|t| t.counts.clone());
+                    (p.id.clone(), p.count, p.example.clone(), counts)
+                })
+                .collect();
+            all.sort();
+            all
+        };
+
+        let whole = summarize_logs(Cursor::new(&text), &config, &opts).unwrap();
+        assert!(whole.files.is_none());
+        let split = summarize_logs(logs(&parts), &config, &opts).unwrap();
+        assert_eq!(describe(&split), describe(&whole));
+        let whole = summarize_with_times(Cursor::new(&text), &config, &opts).unwrap();
+        let split = summarize_with_times(logs(&parts), &config, &opts).unwrap();
+        assert_eq!(describe(&split), describe(&whole));
+
+        let files = split.files.as_ref().unwrap();
+        let list: Vec<(&str, u64)> = (files.list.iter())
+            .map(|f| (f.path.as_str(), f.lines))
+            .collect();
+        let last = split.total_lines - 500;
+        assert_eq!(
+            list,
+            [
+                ("logs/1.log", 200),
+                ("logs/2.log", 300),
+                ("logs/3.log", last)
+            ]
+        );
+    }
+
+    #[test]
+    fn patterns_say_which_files_they_are_in() {
+        let job = |name: &str, n: usize| -> String {
+            (0..n)
+                .map(|i| format!("2026-12-04 08:00:{:02} INFO {name} job {i} done\n", i % 60))
+                .collect()
+        };
+        let json = r#"{"level":"error","msg":"disk full"}"#;
+        let files = [
+            ("logs/api.log", job("api", 2_000) + json),
+            (
+                "logs/old/web.log",
+                "2026-12-03 08:00:00 FATAL worker panic\n".to_string() + json,
+            ),
+        ];
+        let config = Config::default();
+        let s = summarize_logs(logs(&files), &config, &SummaryOptions::default()).unwrap();
+        let text = render_text(&s);
+        for expected in [
+            "2,003 lines in 2 files -> 3 patterns",
+            "\nFiles in logs/:\n            2 lines  old/web.log\n        2,001 lines  api.log\n",
+            "%  in api.log  <HEX>",
+            "first at line 1 of old/web.log  !! 2026-12-03 08:00:00 FATAL worker panic\n",
+            // The files have different headers, but JSON lines don't have one.
+            "2x  first at line 2 of old/web.log, in 2 files  !! error disk full\n",
+        ] {
+            assert!(text.contains(expected), "{expected:?} not in\n{text}");
+        }
+
+        let disk_full = s.rare.iter().find(|p| p.count == 2).unwrap();
+        let shown = examples(logs(&files), &disk_full.id, &config).unwrap();
+        assert_eq!(
+            shown.unwrap(),
+            format!(
+                "[{}] 2x  error disk full\nfirst seen at line 2 of logs/old/web.log\n\
+                 in 2 files: logs/old/web.log 1x, logs/api.log 1x\n\n\
+                 logs/old/web.log:\n  {json}\nlogs/api.log:\n  {json}\n",
+                disk_full.id
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_list_of_files_stays_small() {
+        let files: Vec<(String, String)> = (0..300)
+            .map(|i| (format!("logs/{i}.log"), "INFO up\n".repeat(i + 1)))
+            .collect();
+        let files: Vec<(&str, String)> = (files.iter())
+            .map(|(name, text)| (name.as_str(), text.clone()))
+            .collect();
+        let opts = SummaryOptions {
+            max_tokens: 600,
+            ..Default::default()
+        };
+        let s = summarize_logs(logs(&files), &Config::default(), &opts).unwrap();
+        let list = &s.files.as_ref().unwrap().list;
+        assert!((2..10).contains(&list.len()));
+        assert_eq!(list.last().unwrap().path, "logs/299.log"); // it has the most lines
+        assert!(s.estimated_tokens <= 600);
+        let text = render_text(&s);
+        let others = format!("lines  in {} other files\n", 300 - list.len());
+        assert!(text.contains(&others), "{text}");
     }
 }

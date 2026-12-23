@@ -10,13 +10,21 @@
 //!   `00:00:03` is the next day.
 //! - Times are kept as the log wrote them. A log that doesn't state its time zone is never
 //!   converted.
+//!
+//! Files that are analyzed together are put on one timeline:
+//!
+//! - A file without a zone, or without a year, gets it from a file that states one.
+//! - If the files use different zones, all times are converted to UTC.
+//! - A file without timestamps has no times. Neither has one that shows only the time of day, if
+//!   others show dates.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::io::{self, Read, Seek};
+use std::io;
 use std::sync::Arc;
 
-use crate::blocks::{changed, Blocks};
+use crate::blocks::{changed, in_order, Blocks};
+use crate::files::list;
 use crate::sample::Sample;
 use crate::stamp::{self, civil, with_year, Detail, Layout, Stamp, DAY, HOUR, MINUTE, SECOND};
 
@@ -100,6 +108,8 @@ pub(crate) struct Clock {
     /// Where timestamps are in this log. Others are ignored.
     layouts: Arc<[Layout]>,
     zone: Option<i16>,
+    /// Convert everything to UTC.
+    utc: bool,
     /// The last timestamp, or a date to start from.
     previous: Option<i64>,
     current: Option<Moment>,
@@ -107,15 +117,10 @@ pub(crate) struct Clock {
 
 impl Clock {
     /// Learn from a sample of the log where its timestamps are.
-    fn new(sample: &Sample) -> Result<(Self, Detail), TimeError> {
+    fn learn(sample: &Sample) -> Option<LearnedClock> {
         let found: Vec<(Stamp, Layout)> = sample.lines().filter_map(stamp::find).collect();
         if found.is_empty() || found.len() < sample.len() / MIN_STAMPED_SHARE {
-            return Err(TimeError(
-                "no timestamps found in this log. Formats such as 2026-12-04T14:02:11Z, \
-                 2026-12-04 14:02:11,123, 04/Dec/2026:14:02:11 +0000, Dec 4 14:02:11 and \
-                 14:02:11 are read, near the start of the line or in a JSON time field"
-                    .into(),
-            ));
+            return None;
         }
         let mut layouts: HashMap<Layout, usize> = HashMap::new();
         for (_, layout) in &found {
@@ -133,11 +138,16 @@ impl Clock {
             layouts: layouts.keys().copied().collect(),
             // A line that doesn't state its zone is taken to be in the zone that others state.
             zone: stamps().find_map(|s| s.offset),
+            utc: false,
             previous: stamps().find(|s| s.detail == Detail::Full).map(|s| s.wall),
             current: None,
         };
-        let detail = stamps().map(|s| s.detail).max().unwrap_or(Detail::Time);
-        Ok((clock, detail))
+        Some(LearnedClock {
+            detail: stamps().map(|s| s.detail).max()?,
+            offsets: stamps().filter_map(|s| s.offset).collect(),
+            first: *stamps().next()?,
+            clock,
+        })
     }
 
     fn find(&self, line: &str) -> Option<Stamp> {
@@ -149,10 +159,13 @@ impl Clock {
     fn advance(&mut self, stamp: Stamp) -> Moment {
         let wall = complete(stamp, self.previous);
         self.previous = Some(wall);
-        let moment = Moment {
+        let mut moment = Moment {
             wall,
             offset: self.zone.map(|zone| stamp.offset.unwrap_or(zone)),
         };
+        if self.utc {
+            moment = Moment::at(moment.instant(), Some(0));
+        }
         self.current = Some(moment);
         moment
     }
@@ -167,6 +180,138 @@ impl Clock {
     }
 }
 
+/// What the sample of a file says about its times.
+struct LearnedClock {
+    clock: Clock,
+    detail: Detail,
+    offsets: BTreeSet<i16>,
+    first: Stamp,
+}
+
+/// The clocks of files that are analyzed together, which show times that can be compared.
+struct Clocks {
+    /// `None` for a file without usable times.
+    of_file: Vec<Option<Clock>>,
+    detail: Detail,
+    /// About when each file starts.
+    starts: Vec<Option<i64>>,
+    notes: Vec<String>,
+}
+
+impl Clocks {
+    /// `names` are those of the files, for the notes.
+    fn learn(samples: &[Sample], names: &[&str]) -> Result<Self, TimeError> {
+        let mut learned: Vec<Option<LearnedClock>> = samples.iter().map(Clock::learn).collect();
+        let mut notes = Vec::new();
+        let mut note = |about: &str, files: Vec<bool>| {
+            let files: Vec<&str> = names
+                .iter()
+                .zip(files)
+                .filter_map(|(name, is_meant)| is_meant.then_some(*name))
+                .collect();
+            if !files.is_empty() {
+                notes.push(format!("{about}: {}", list(&files)));
+            }
+        };
+        let all = |learned: &[Option<LearnedClock>], f: fn(&LearnedClock) -> bool| {
+            let files = learned.iter().map(|l| l.as_ref().is_some_and(f));
+            files.collect::<Vec<bool>>()
+        };
+
+        let Some(detail) = learned.iter().flatten().map(|l| l.detail).max() else {
+            let logs = if samples.len() > 1 {
+                "these logs"
+            } else {
+                "this log"
+            };
+            return Err(TimeError(format!(
+                "no timestamps found in {logs}. Formats such as 2026-12-04T14:02:11Z, \
+                 2026-12-04 14:02:11,123, 04/Dec/2026:14:02:11 +0000, Dec 4 14:02:11 and \
+                 14:02:11 are read, near the start of the line or in a JSON time field"
+            )));
+        };
+        note(
+            "No times found, so not compared or shown with times",
+            (learned.iter().zip(samples))
+                .map(|(l, sample)| l.is_none() && sample.len() > 0)
+                .collect(),
+        );
+        if detail > Detail::Time {
+            note(
+                "The times have no date, so not compared or shown with times",
+                all(&learned, |l| l.detail == Detail::Time),
+            );
+            for l in &mut learned {
+                *l = l.take().filter(|l| l.detail > Detail::Time);
+            }
+        } else if learned.iter().flatten().count() > 1 {
+            note(
+                "The times have no date, so these are taken to start on the same day",
+                all(&learned, |_| true),
+            );
+        }
+
+        let a_date = learned.iter().flatten().find_map(|l| l.clock.previous);
+        let a_zone = learned.iter().flatten().find_map(|l| l.clock.zone);
+        let all_offsets: BTreeSet<i16> =
+            (learned.iter().flatten().flat_map(|l| &l.offsets).copied()).collect();
+        let utc = samples.len() > 1 && all_offsets.len() > 1;
+        if let Some(zone) = a_zone {
+            note(
+                &format!("No time zone stated, so taken as {}", format_zone(zone)),
+                all(&learned, |l| l.clock.zone.is_none()),
+            );
+        }
+        if utc {
+            notes.push("The files use several time zones, so all times are in UTC".into());
+        }
+        for l in learned.iter_mut().flatten() {
+            l.clock.previous = l.clock.previous.or(a_date);
+            l.clock.zone = l.clock.zone.or(a_zone);
+            l.clock.utc = utc;
+        }
+        let start = |l: &LearnedClock| l.clock.clone().advance(l.first).instant();
+        Ok(Clocks {
+            starts: learned.iter().map(|l| l.as_ref().map(start)).collect(),
+            of_file: learned.into_iter().map(|l| l.map(|l| l.clock)).collect(),
+            detail,
+            notes,
+        })
+    }
+
+    /// The order in which the files were written, as far as it is known.
+    fn order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.starts.len()).collect();
+        // Rotated logs that show only the time of day all seem to start on the same day.
+        if self.detail > Detail::Time {
+            order.sort_by_key(|&i| (self.starts[i].is_none(), self.starts[i]));
+        }
+        order
+    }
+}
+
+/// Take a sample of every file, and put the files in the order in which they were written.
+///
+/// Every command does this, whether it uses the times or not, because the order of the lines can
+/// have an effect on the patterns, and so on their ids.
+pub(crate) fn read_samples(blocks: &mut Blocks) -> io::Result<Vec<Sample>> {
+    let samples = Sample::read(blocks)?;
+    if samples.len() < 2 {
+        return Ok(samples);
+    }
+    let Ok(clocks) = Clocks::learn(&samples, &names(blocks)) else {
+        return Ok(samples); // no times
+    };
+    let order = clocks.order();
+    blocks.reorder(&order);
+    Ok(in_order(samples, &order))
+}
+
+fn names<'b>(blocks: &'b Blocks) -> Vec<&'b str> {
+    let files = blocks.logs().files.iter();
+    files.map(|file| file.name.as_str()).collect()
+}
+
 /// Consecutive timestamps with the same offset.
 struct OffsetRun {
     offset: Option<i16>,
@@ -175,37 +320,53 @@ struct OffsetRun {
 }
 
 pub(crate) struct Timeline {
-    /// How each block starts, so that they can be read independently of each other.
-    clocks: Vec<Clock>,
+    /// How each block of each file starts, so that they can be read independently of each other.
+    /// Empty for a file without times.
+    clocks: Vec<Vec<Clock>>,
     offsets: Vec<OffsetRun>,
     pub first: Moment,
     pub last: Moment,
+    /// The same for each file, if it has times.
+    pub files: Vec<Option<(Moment, Moment)>>,
     /// How much of the date is known.
     detail: Detail,
+    /// What the user should know about how the times of the files were read.
+    pub notes: Vec<String>,
 }
 
 impl Timeline {
-    pub fn read<R: Read + Seek + Send>(
-        blocks: &mut Blocks<R>,
-        sample: &Sample,
-    ) -> Result<Self, LogError> {
-        let (mut clock, detail) = Clock::new(sample)?;
-        let finder = clock.clone();
-        let mut clocks: Vec<Clock> = Vec::new();
+    /// The samples must be from [`read_samples`] with the same blocks.
+    pub fn read(blocks: &mut Blocks, samples: &[Sample]) -> Result<Self, LogError> {
+        let Clocks {
+            of_file: finders,
+            detail,
+            notes,
+            ..
+        } = Clocks::learn(samples, &names(blocks))?;
+        let mut current = finders.clone();
+        let mut clocks: Vec<Vec<Clock>> = vec![Vec::new(); finders.len()];
+        let mut starts = vec![None; finders.len()];
         let mut offsets: Vec<OffsetRun> = Vec::new();
-        let mut start = None;
-        let mut span: Option<(Moment, Moment)> = None;
+        let mut spans: Vec<Option<(Moment, Moment)>> = vec![None; finders.len()];
         blocks.each(
-            |block| -> Vec<Stamp> {
-                let text = block.into_text();
-                text.lines().filter_map(|line| finder.find(line)).collect()
+            |block| -> (usize, Vec<Stamp>) {
+                let file = block.file;
+                let Some(finder) = &finders[file] else {
+                    return (file, Vec::new());
+                };
+                let lines = block.text.lines();
+                let stamps = lines.filter_map(|line| finder.find(line)).collect();
+                (file, stamps)
             },
-            |stamps| {
-                clocks.push(clock.clone());
+            |(file, stamps)| {
+                let Some(clock) = &mut current[file] else {
+                    return;
+                };
+                clocks[file].push(clock.clone());
                 for stamp in stamps {
                     let moment = clock.advance(stamp);
-                    start.get_or_insert(moment);
-                    let (first, last) = span.get_or_insert((moment, moment));
+                    starts[file].get_or_insert(moment);
+                    let (first, last) = spans[file].get_or_insert((moment, moment));
                     if moment.instant() < first.instant() {
                         *first = moment;
                     }
@@ -225,25 +386,35 @@ impl Timeline {
             },
         )?;
 
-        // The sample had timestamps, so the log has some too.
-        let (first, last) = span.ok_or_else(changed)?;
-        for clock in &mut clocks {
-            clock.current = clock.current.or(start);
+        // The samples had timestamps, so the logs have some too.
+        let all = || spans.iter().flatten();
+        let first = all().map(|(first, _)| *first).min_by_key(|m| m.instant());
+        let last = all().map(|(_, last)| *last).max_by_key(|m| m.instant());
+        let (first, last) = first.zip(last).ok_or_else(changed)?;
+        for (clocks, start) in clocks.iter_mut().zip(starts) {
+            if !clocks.is_empty() && start.is_none() {
+                return Err(changed().into());
+            }
+            for clock in clocks {
+                clock.current = clock.current.or(start);
+            }
         }
         Ok(Timeline {
             clocks,
             offsets,
             first,
             last,
+            files: spans,
             detail,
+            notes,
         })
     }
 
-    /// Reads the times of the lines in one block.
-    pub fn clock(&self, block: usize) -> Clock {
+    /// Reads the times of the lines in one block of a file, if it has any.
+    pub fn clock(&self, file: usize, block: usize) -> Option<Clock> {
+        let clocks = &self.clocks[file];
         // There are as many clocks as blocks, unless the log is changed while it is read.
-        let last = self.clocks.len() - 1;
-        self.clocks[block.min(last)].clone()
+        clocks.get(block).or(clocks.last()).cloned()
     }
 
     /// Find the point in the log that a person means by `typed`.
@@ -375,16 +546,20 @@ impl Timeline {
                 }
             }
         };
-        match moment.offset {
-            None => {}
-            Some(0) => out.push('Z'),
-            Some(o) => {
-                let sign = if o < 0 { '-' } else { '+' };
-                out.push_str(&format!("{sign}{:02}:{:02}", o.abs() / 60, o.abs() % 60));
-            }
+        if let Some(offset) = moment.offset {
+            out.push_str(&format_zone(offset));
         }
         out
     }
+}
+
+/// `Z` or `+02:00`
+fn format_zone(offset: i16) -> String {
+    if offset == 0 {
+        return "Z".into();
+    }
+    let sign = if offset < 0 { '-' } else { '+' };
+    format!("{sign}{:02}:{:02}", offset.abs() / 60, offset.abs() % 60)
 }
 
 /// Fill in the year or day that a timestamp leaves out, given the time of the line before it.
@@ -508,11 +683,12 @@ impl Tally {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::Logs;
     use std::io::Cursor;
 
     fn try_read(text: &str, block_lines: usize) -> Result<Timeline, LogError> {
         let mut blocks = Blocks::new(Cursor::new(text), block_lines);
-        Timeline::read(&mut blocks, &Sample::of(text))
+        Timeline::read(&mut blocks, &[Sample::of(text)])
     }
 
     fn read(text: &str) -> Timeline {
@@ -526,7 +702,7 @@ mod tests {
             let timeline = try_read(text, block_lines).unwrap();
             let mut times = Vec::new();
             for (i, block) in lines.chunks(block_lines).enumerate() {
-                let mut clock = timeline.clock(i);
+                let mut clock = timeline.clock(0, i).unwrap();
                 times.extend(block.iter().map(|line| timeline.format(clock.read(line))));
             }
             times
@@ -661,5 +837,86 @@ mod tests {
             assert_eq!(slots.of(timeline.first), 0);
             assert_eq!(slots.of(timeline.last), slots.len() - 1);
         }
+    }
+
+    /// The order of the files and the timeline of logs that are read together.
+    fn read_files(files: &[(&str, &str)]) -> (Vec<String>, Result<Timeline, LogError>) {
+        let mut logs = Logs::default();
+        for (name, text) in files {
+            let input = Cursor::new(text.as_bytes().to_vec());
+            logs.add_reader(*name, input).unwrap();
+        }
+        let mut blocks = Blocks::new(logs, 2);
+        let samples = read_samples(&mut blocks).unwrap();
+        let names = names(&blocks).into_iter().map(String::from).collect();
+        (names, Timeline::read(&mut blocks, &samples))
+    }
+
+    fn span(timeline: &Timeline) -> (String, String) {
+        (
+            timeline.format(timeline.first),
+            timeline.format(timeline.last),
+        )
+    }
+
+    #[test]
+    fn rotated_logs_are_read_oldest_first() {
+        let (names, timeline) = read_files(&[
+            ("app.log", "Jan  1 00:10:00 c\nJan  1 00:20:00 d\n"),
+            ("notes", "no time\n"),
+            ("app.log.1", "Dec 31 23:40:00 a\nJan  1 00:01:00 b\n"),
+        ]);
+        assert_eq!(names, ["app.log.1", "app.log", "notes"]);
+        let timeline = timeline.unwrap();
+        let expected = ("12-31 23:40:00".into(), "01-01 00:20:00".into());
+        assert_eq!(span(&timeline), expected);
+        assert!(timeline.clock(2, 0).is_none());
+        assert_eq!(
+            timeline.notes,
+            ["No times found, so not compared or shown with times: notes"]
+        );
+    }
+
+    #[test]
+    fn files_with_different_zones_are_shown_in_utc() {
+        let (_, timeline) = read_files(&[
+            ("a", "2026-12-04 14:00:00+02:00 x\n"),
+            ("b", "2026-12-04T11:00:00Z x\n"),
+            ("c", "2026-12-04 15:00:00 x\n"),
+        ]);
+        let timeline = timeline.unwrap();
+        // The zone of c is taken from a file that states one.
+        let expected = ("2026-12-04 11:00:00Z".into(), "2026-12-04 15:00:00Z".into());
+        assert_eq!(span(&timeline), expected);
+        assert_eq!(
+            timeline.notes,
+            [
+                "No time zone stated, so taken as Z: c",
+                "The files use several time zones, so all times are in UTC",
+            ]
+        );
+        let found = timeline.locate("11:30").unwrap();
+        assert_eq!(timeline.format(found), "2026-12-04 11:30:00Z");
+    }
+
+    #[test]
+    fn missing_dates_come_from_other_files_or_the_file_is_left_out() {
+        let (names, timeline) = read_files(&[
+            ("time", "14:00:00 x\n"),
+            ("syslog", "Dec  4 14:00:00 x\n"),
+            ("app", "2026-12-03 14:00:00 x\n"),
+        ]);
+        assert_eq!(names, ["app", "syslog", "time"]);
+        let timeline = timeline.unwrap();
+        let expected = ("2026-12-03 14:00:00".into(), "2026-12-04 14:00:00".into());
+        assert_eq!(span(&timeline), expected);
+        assert_eq!(
+            timeline.notes,
+            ["The times have no date, so not compared or shown with times: time"]
+        );
+
+        let (_, timeline) = read_files(&[("a", "x\n"), ("b", "y\n")]);
+        let error = timeline.err().unwrap().to_string();
+        assert!(error.starts_with("no timestamps found in these logs."));
     }
 }

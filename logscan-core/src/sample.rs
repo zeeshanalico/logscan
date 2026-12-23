@@ -1,13 +1,17 @@
 //! A random sample of a log's lines, to learn what most of them look like.
 
-use std::io::{self, Read, Seek};
+use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::blocks::Blocks;
 
 const MAX_LINES: usize = 10_000;
+/// For several files, their samples have about this many lines together,
+const MAX_TOTAL_LINES: usize = 50_000;
+/// but each has at least this many.
+const MIN_LINES: usize = 200;
 
-/// [`MAX_LINES`] lines, or all of them if the log is shorter.
+/// [`MAX_LINES`] lines, or all of them if the log is shorter. Fewer if there are many files.
 ///
 /// Every line has a rank, which looks random but depends only on its number. The sample has the
 /// lines with the lowest ranks, so it can be taken in one pass, without knowing the length of
@@ -15,6 +19,7 @@ const MAX_LINES: usize = 10_000;
 pub(crate) struct Sample {
     /// Ordered by line number once the sample is finished.
     lines: Vec<Line>,
+    max_lines: usize,
     /// Lines with a higher rank are not in the sample.
     max_rank: u64,
 }
@@ -26,39 +31,46 @@ struct Line {
 }
 
 impl Sample {
-    fn new(max_rank: u64) -> Self {
+    fn new(max_lines: usize, max_rank: u64) -> Self {
         Sample {
             lines: Vec::new(),
+            max_lines,
             max_rank,
         }
     }
 
     pub fn of(text: &str) -> Self {
-        let mut sample = Sample::new(u64::MAX);
+        let mut sample = Sample::new(MAX_LINES, u64::MAX);
         sample.add_text(text, 0);
         sample.finish();
         sample
     }
 
-    pub fn read<R: Read + Seek + Send>(blocks: &mut Blocks<R>) -> io::Result<Self> {
-        let mut sample = Sample::new(u64::MAX);
-        // Lets the blocks leave out most lines that the sample would drop.
-        let max_rank = AtomicU64::new(u64::MAX);
+    /// A sample of every file.
+    pub fn read(blocks: &mut Blocks) -> io::Result<Vec<Self>> {
+        let files = blocks.logs().files.len();
+        let max_lines = (MAX_TOTAL_LINES / files.max(1)).clamp(MIN_LINES, MAX_LINES);
+        let mut samples: Vec<Sample> = (0..files)
+            .map(|_| Sample::new(max_lines, u64::MAX))
+            .collect();
+        // Lets the blocks leave out most lines that the samples would drop.
+        let max_ranks: Vec<AtomicU64> = (0..files).map(|_| AtomicU64::new(u64::MAX)).collect();
         blocks.each(
             |block| {
-                let mut part = Sample::new(max_rank.load(Ordering::Relaxed));
-                let first_line = block.first_line;
-                part.add_text(&block.into_text(), first_line);
-                part
+                let file = block.file;
+                let mut part = Sample::new(max_lines, max_ranks[file].load(Ordering::Relaxed));
+                part.add_text(&block.text, block.first_line);
+                (file, part)
             },
-            |part| {
+            |(file, part)| {
+                let sample = &mut samples[file];
                 sample.lines.extend(part.lines);
                 sample.shrink();
-                max_rank.store(sample.max_rank, Ordering::Relaxed);
+                max_ranks[file].store(sample.max_rank, Ordering::Relaxed);
             },
         )?;
-        sample.finish();
-        Ok(sample)
+        samples.iter_mut().for_each(Sample::finish);
+        Ok(samples)
     }
 
     pub fn lines(&self) -> impl Iterator<Item = &str> {
@@ -82,17 +94,17 @@ impl Sample {
                 text: line.to_string(),
             });
             // Not after every line, because it looks at the whole sample.
-            if self.lines.len() == 2 * MAX_LINES {
+            if self.lines.len() == 2 * self.max_lines {
                 self.shrink();
             }
         }
     }
 
     fn shrink(&mut self) {
-        if self.lines.len() > MAX_LINES {
-            let last = MAX_LINES - 1;
+        if self.lines.len() > self.max_lines {
+            let last = self.max_lines - 1;
             self.lines.select_nth_unstable_by_key(last, |l| l.rank);
-            self.lines.truncate(MAX_LINES);
+            self.lines.truncate(self.max_lines);
             self.max_rank = self.lines[last].rank;
         }
     }
@@ -155,7 +167,7 @@ mod tests {
         for max_lines in [700, 25_000] {
             let mut blocks = Blocks::new(Cursor::new(&text), max_lines);
             let sample = Sample::read(&mut blocks).unwrap();
-            assert!(sample.lines().eq(whole.lines()), "{max_lines}");
+            assert!(sample[0].lines().eq(whole.lines()), "{max_lines}");
         }
     }
 }
