@@ -101,6 +101,19 @@ it:
 logscan show app.log fd02fdbe
 ```
 
+To see what is new since a time, such as a deploy, use `diff`:
+
+```bash
+logscan diff app.log --since 15:10
+```
+
+A folder works too, including its `.gz` files, and `trace` follows one request through all of them:
+
+```bash
+logscan summarize /var/log/nginx
+logscan trace logs/ <request id>
+```
+
 To summarize the output of another command, use `-` as the file name:
 
 ```bash
@@ -114,17 +127,20 @@ one word at a time. The download includes it. With Cargo, it is the second packa
 
 ### Claude Code
 
+The plugin is the easiest way. It downloads the server itself and tells Claude when to use it:
+
 ```bash
-claude mcp add logscan -- logscan-mcp
+claude plugin marketplace add zeeshanalico/logscan
+claude plugin install logscan@logscan
 ```
 
-This adds logscan for the current project. To have it in every project, run this instead:
+Or add the server you installed above, for all your projects:
 
 ```bash
 claude mcp add --scope user logscan -- logscan-mcp
 ```
 
-`claude mcp list` should then show logscan as connected.
+`claude mcp list` should then show logscan as connected. Use one of the two, not both.
 
 ### Other MCP clients
 
@@ -145,7 +161,7 @@ If the client can't find the command, replace `logscan-mcp` with its full path, 
 
 Use the full path of the file, for example:
 
-> Summarize /var/log/app.log and show me the rare errors.
+> We deployed at 15:10. What is new in /var/log/app.log since then?
 
 The server only reads files, but it can read any file your user account can.
 
@@ -155,7 +171,7 @@ The server only reads files, but it can read any file your user account can.
 holds logscan to your `PATH`. Cargo uses `~/.cargo/bin`.
 
 **The summary leaves patterns out.** Raise the limit, for example `--max-tokens 5000`. The default is
-3000.
+3400.
 
 **`no pattern with id`.** Run `summarize` again and copy an id from its output. If you used
 `--similarity`, pass the same value to `show`.

@@ -1,6 +1,7 @@
 ---
 title: How to analyze JSON logs from the command line
 order: 6
+description: "Analyze JSON logs without any setup. logscan groups lines by level and message, whatever the field order, also behind Docker or Kubernetes prefixes."
 ---
 # How to analyze JSON logs
 

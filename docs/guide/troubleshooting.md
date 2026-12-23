@@ -1,6 +1,7 @@
 ---
 title: logscan troubleshooting
 order: 9
+description: "Fixes for common logscan problems, listed by the message or symptom you see."
 ---
 # logscan troubleshooting
 

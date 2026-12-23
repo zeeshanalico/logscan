@@ -1,6 +1,7 @@
 ---
 title: How to analyze a large log file from the command line
 order: 2
+description: "Turn a log file that is too big to read into a one-page summary with logscan summarize, and learn how to read it. Works on files larger than your RAM."
 ---
 # How to analyze a large log file
 

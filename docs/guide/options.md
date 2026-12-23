@@ -1,6 +1,7 @@
 ---
 title: logscan options and commands
 order: 7
+description: "Every logscan command and option: summarize, diff, show, trace and generate, with defaults and how to choose a similarity."
 ---
 # logscan options reference
 

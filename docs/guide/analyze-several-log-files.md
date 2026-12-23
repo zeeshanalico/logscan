@@ -1,6 +1,7 @@
 ---
 title: How to analyze several log files at once
 order: 2.5
+description: "Summarize a whole folder of logs at once, including rotated .gz files, and see which file each error is in."
 ---
 # How to analyze several log files at once
 

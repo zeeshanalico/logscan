@@ -208,12 +208,11 @@ level and message, whatever the spacing or field order:
 
 | Input | Sequential | Parallel | Speedup |
 |---|---|---|---|
-| 1M lines, 64.7 MiB (synthetic) | 1,010 ms (64 MiB/s) | 372 ms (174 MiB/s) | 2.7x |
+| 1M lines, 64.7 MiB (synthetic) | 1,065 ms (61 MiB/s) | 430 ms (150 MiB/s) | 2.5x |
 
-logscan 0.1.1, median of 40 runs per mode, alternating between the two. Individual runs ranged from 828 to 1,570 ms
-sequential and from 300 to 458 ms parallel. Times cover parsing only, not reading the file or
-printing the summary. Since 0.2.0, `--stats` also includes reading the file, because lines are grouped while
-the rest is still being read.
+logscan 0.4.0, median of 40 runs per mode, alternating between the two. Individual runs ranged from 1,030 to 1,530 ms
+sequential and from 311 to 454 ms parallel. Times include reading the file, which was already in the system's
+cache, but not printing the summary.
 
 **Machine:** cloud VM with 4 vCPUs (Intel Xeon @ 2.10GHz) and 15 GiB RAM, Ubuntu 24.04, Rust 1.97.0.
 

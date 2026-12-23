@@ -1,6 +1,7 @@
 ---
 title: How to find errors in a log file, with a real example
 order: 3
+description: "How to find errors in a log file when you don't know what to search for: a walkthrough on a real SSH server log, and what a summary can hide."
 ---
 # How to find errors in a log file: a real example
 

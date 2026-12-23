@@ -1,6 +1,7 @@
 ---
 title: Analyze large log files on Windows with logscan
 order: 8
+description: "Install and use logscan on Windows: build tools, paths with spaces, PowerShell output, the Windows event log and AI agents."
 ---
 # logscan on Windows
 

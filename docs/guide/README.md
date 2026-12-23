@@ -1,3 +1,7 @@
+---
+title: "logscan user guide: analyze large log files"
+description: "Learn to analyze large log files from the command line: summaries, crashes, what changed since a deploy, one request across files, and AI agents."
+---
 # logscan user guide: analyze large log files from the command line
 
 logscan is a free command-line tool that analyzes large log files by grouping similar lines into patterns. It turns a log of a million lines into a short summary that you, or an AI agent such as Claude, can read in one go. Rare lines are listed separately, those that look like errors first, and the summary says how many patterns it left out.

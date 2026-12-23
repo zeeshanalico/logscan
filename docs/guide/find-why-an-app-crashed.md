@@ -1,6 +1,7 @@
 ---
 title: How to find out why an app crashed from its log
 order: 3.2
+description: "Get each crash in a log as one entry, with its root cause and the line of your code that caused it. For Java, Python, Node and Rust stack traces."
 ---
 # How to find out why an app crashed from its log
 
