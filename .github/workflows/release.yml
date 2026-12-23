@@ -14,6 +14,7 @@ on:
       - "**/Cargo.toml"
       - Cargo.lock
       - "mcpb/**"
+      - "npm/**"
       - logscan-mcp/server.json
       - plugins/logscan/.claude-plugin/plugin.json
 
@@ -156,6 +157,8 @@ jobs:
           init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
           echo "$init" | sh try/server/launch.sh | tee reply.txt
           grep -q '"serverInfo"' reply.txt
+      # The same server as an npm package. Publishing it to npm is a separate step, see npm/PUBLISHING.md.
+      - run: npm/pack.sh bin dist
       - run: cd dist && sha256sum -- * | tee SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
@@ -163,9 +166,25 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  npm:
+    name: npm on ${{ matrix.os }}
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: dist
+      - run: node npm/test.js dist/logscan-mcp-*.tgz
+
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [version, package]
+    needs: [version, package, npm]
     runs-on: ubuntu-latest
     permissions:
       contents: write

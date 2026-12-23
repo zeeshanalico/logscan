@@ -1,0 +1,23 @@
+{
+  "name": "logscan-mcp",
+  "version": "0.0.0",
+  "mcpName": "io.github.zeeshanalico/logscan-mcp",
+  "description": "MCP server that summarizes huge log files into a few patterns, rare errors first, and shows what changed since a deploy.",
+  "keywords": ["mcp", "logs", "debugging", "errors", "claude"],
+  "homepage": "https://github.com/zeeshanalico/logscan",
+  "bugs": "https://github.com/zeeshanalico/logscan/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zeeshanalico/logscan.git",
+    "directory": "npm"
+  },
+  "license": "MIT",
+  "author": "zeeshanalico (https://github.com/zeeshanalico)",
+  "bin": {
+    "logscan-mcp": "bin/logscan-mcp.js"
+  },
+  "files": ["bin", "server"],
+  "engines": {
+    "node": ">=18"
+  }
+}
