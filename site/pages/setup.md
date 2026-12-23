@@ -5,12 +5,12 @@ description: Install logscan with cargo, summarize your first log file, and add 
 
 # Install logscan
 
-You need Rust and two commands. logscan is developed and tested on Linux. It has not been tested on
-Windows yet.
+You need Rust and one command. logscan has been tested on Linux and Windows. On Windows, also read
+[logscan on Windows](../../docs/guide/windows.md), which covers build tools and file encoding.
 
 ## Install the command
 
-1. Install Rust 1.88 or newer from [rustup.rs](https://rustup.rs). If you already have it, run
+1. Install Rust 1.89 or newer from [rustup.rs](https://rustup.rs). If you already have it, run
    `rustup update`.
 2. Install logscan. Cargo compiles it on your computer, which can take a few minutes.
 

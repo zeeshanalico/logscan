@@ -91,15 +91,15 @@ claude mcp add logscan -- logscan-mcp</pre>
 <section class="band">
 <div class="cols">
 <div class="stack">
-<h2>A million lines in about a quarter of a second</h2>
+<h2>A million lines in under half a second</h2>
 <p>logscan is written in Rust and splits the file across all your CPU cores.</p>
 </div>
 <div class="stack">
 <dl class="bars">
-<dt>All cores</dt><dd><i style="--w:24%"></i><b>268 ms</b></dd>
-<dt>One core</dt><dd><i style="--w:70%"></i><b>784 ms</b></dd>
+<dt>All cores</dt><dd><i style="--w:26%"></i><b>372 ms</b></dd>
+<dt>One core</dt><dd><i style="--w:70%"></i><b>1,010 ms</b></dd>
 </dl>
-<p class="small">Median of 40 runs on a 1,000,000-line, 64.7 MiB synthetic log, on a cloud VM with 4 vCPUs. Parsing only: reading the file and printing are not included. <a href="{{repo}}#benchmarks">Benchmark details</a></p>
+<p class="small">Median of 40 runs of logscan 0.1.1 on a 1,000,000-line, 64.7 MiB synthetic log, on a cloud VM with 4 vCPUs. Parsing only: reading the file and printing are not included. <a href="{{repo}}#benchmarks">Benchmark details</a></p>
 </div>
 </div>
 </section>
@@ -109,7 +109,7 @@ claude mcp add logscan -- logscan-mcp</pre>
 <div class="qa">
 <div><h3>How do I analyze a log file that is too big for an AI model?</h3><p>Summarize it first. Run <code>logscan summarize app.log --max-tokens 2000</code> and paste the result into your chat, or connect the MCP server so the agent does it itself.</p></div>
 <div><h3>Does my log leave my computer?</h3><p>logscan runs locally and only reads the file. If you use it through an AI agent, the summary goes to that agent’s model. Example lines are printed as they are, so check for secrets before sharing them.</p></div>
-<div><h3>Which log formats work?</h3><p>Plain text with one entry per line, and JSON lines, including mixed files and Docker’s JSON wrapper. No format has to be configured. Each line of a multi-line stack trace is treated as its own entry.</p></div>
+<div><h3>Which log formats work?</h3><p>Plain text with one entry per line, and JSON lines, including mixed files and Docker’s JSON wrapper. No format has to be configured. Each line of a multi-line stack trace is treated as its own entry. Files must be UTF-8 or plain ASCII, not UTF-16.</p></div>
 <div><h3>How large can the file be?</h3><p>The whole file is loaded into memory, so it has to fit in your RAM. Streaming for multi-gigabyte files is on the roadmap.</p></div>
 <div><h3>Are the token counts exact?</h3><p>No. They are estimated as one token per four characters, a common rule of thumb. The exact number depends on the model.</p></div>
 <div><h3>Can I use it in scripts?</h3><p>Yes. <code>--json</code> prints structured output, and a file name of <code>-</code> reads from standard input, as in <code>journalctl | logscan summarize -</code>.</p></div>
