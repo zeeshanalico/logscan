@@ -1,0 +1,130 @@
+<main>
+<section class="hero">
+<div class="intro">
+<h1>Read a million log lines in about 310 tokens</h1>
+<div class="stack">
+<p>logscan analyzes large log files. It groups every line into a pattern, counts them, and keeps the rare errors in view. Run it in your terminal, or let an AI agent call it over MCP.</p>
+<pre class="copy">cargo install logscan-cli</pre>
+</div>
+</div>
+<!-- Drawn from the real output of: logscan generate app.log --lines 1000000 && logscan summarize app.log
+     Band height is 96px * sqrt(count / 694832), with a minimum of 20px. Marks sit at line number / 1000 on a 0-1000 scale. -->
+<figure class="log">
+<div><b>694,832</b><span style="--h:96px"><code>INFO http GET /api/users/&lt;NUM&gt; &lt;NUM&gt; &lt;NUM&gt;</code></span></div>
+<div><b>99,799</b><span style="--h:36px"><code>INFO http POST /api/orders &lt;NUM&gt; &lt;NUM&gt; user_id=&lt;NUM&gt;</code></span></div>
+<div><b>79,152</b><span style="--h:32px"><code>DEBUG cache hit &lt;*&gt;</code></span></div>
+<div><b>49,659</b><span style="--h:26px"><code>INFO worker job &lt;NUM&gt; completed in &lt;NUM&gt;</code></span></div>
+<div><b>39,913</b><span style="--h:23px"><code>WARN http GET /api/search &lt;NUM&gt; rate limited ip=&lt;IP&gt;</code></span></div>
+<div><b>29,982</b><span style="--h:20px"><code>INFO db pool stats active=&lt;NUM&gt; idle=&lt;NUM&gt;</code></span></div>
+<div class="rare"><b>6,659</b><p><code>ERROR db query timeout after &lt;NUM&gt; on pool &lt;ID&gt;</code><svg viewBox="0 0 1000 16" preserveAspectRatio="none" role="img" aria-label="All between lines 600,001 and 619,994"><path d="M600 0h20v16h-20z"/></svg></p></div>
+<div class="rare"><b>3</b><p><code>FATAL worker panic: index out of range at src/handler.rs:&lt;NUM&gt;</code><svg viewBox="0 0 1000 16" preserveAspectRatio="none" role="img" aria-label="At lines 609,836, 940,870 and 947,646"><path d="M608 0h4v16h-4zM939 0h4v16h-4zM946 0h4v16h-4z"/></svg></p></div>
+<div class="rare"><b>1</b><p><code>ERROR auth failed to refresh token: connection refused</code><svg viewBox="0 0 1000 16" preserveAspectRatio="none" role="img" aria-label="At line 333,334"><path d="M331 0h4v16h-4z"/></svg></p></div>
+<figcaption>One log file from first line to last, as the nine patterns logscan finds in it. Taller bands hold more lines, and red marks show where the errors sit. This is the sample log that <code>logscan generate</code> writes, with timestamps left out here.</figcaption>
+</figure>
+</section>
+
+<section class="band">
+<div class="cols">
+<h2>Find the errors you didn’t know to grep for</h2>
+<div class="stack">
+<p><code>grep</code> needs you to know the word. logscan reads the whole file and lists what is in it, so a line that appears once in a million still shows up, with its line number and an example.</p>
+<p>Set <code>--max-tokens</code> to choose how long the summary may be. Half the budget goes to the most frequent patterns and the rest to rare ones, errors first.</p>
+</div>
+</div>
+<pre class="out" tabindex="0" aria-label="Example logscan output">$ logscan summarize app.log --max-tokens 600
+1,000,000 lines -&gt; 9 patterns (showing 9, ~310 tokens)
+
+Most frequent:
+  [0f488a6d]     694,832x  69.5%  &lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; INFO http GET /api/users/&lt;NUM&gt; &lt;NUM&gt; &lt;NUM&gt;
+  [fac50b21]      99,799x  10.0%  &lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; INFO http POST /api/orders &lt;NUM&gt; &lt;NUM&gt; user_id=&lt;NUM&gt;
+  ...
+
+Rare (possible anomalies):
+  [6edb4516]           1x  first at line 333,334  <span class="hit">!!</span> &lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; ERROR auth failed to refresh token: ...
+      e.g. 2026-12-04T14:38:53.331Z ERROR auth failed to refresh token: connection refused (upstream=10.0.4.17:8443)
+  [fd02fdbe]           3x  first at line 609,836  <span class="hit">!!</span> &lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; FATAL worker panic: ...
+      e.g. 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
+
+$ logscan show app.log fd02fdbe -n 1
+[fd02fdbe] 3x  &lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; FATAL worker panic: index out of range at src/handler.rs:&lt;NUM&gt;
+first seen at line 609836
+
+  2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88</pre>
+</section>
+
+<section class="band">
+<div class="cols">
+<div class="stack">
+<h2>Give Claude Code a log bigger than its context window</h2>
+<p>An AI agent can’t read a 65 MB log, so it samples and guesses. <code>logscan-mcp</code> is an MCP server that lets the agent call logscan itself.</p>
+<p>It works with MCP clients that can start a local server. <a href="{{root}}setup/{{index}}#connect-an-ai-agent">See the setup steps</a></p>
+</div>
+<div class="stack">
+<pre class="copy">cargo install logscan-mcp
+claude mcp add logscan -- logscan-mcp</pre>
+<h3>Then ask, for example</h3>
+<p>“Summarize /var/log/app.log and show me the rare errors.”</p>
+<h3>What the agent can call</h3>
+<p><code>summarize</code> returns the patterns in a file, within a token limit the agent can set.</p>
+<p><code>show</code> returns the raw lines behind one pattern.</p>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="cols">
+<div class="stack">
+<h2>How lines become patterns</h2>
+<p>logscan replaces the parts that change, such as numbers, ids and IP addresses. Lines that then look alike are grouped with the Drain algorithm, and each group gets an id that stays the same between runs.</p>
+<p>JSON logs are detected line by line and grouped by level and message.</p>
+</div>
+<div class="turn">
+<pre tabindex="0" aria-label="Three raw log lines"><mark>2026-12-04T14:00:00.007Z</mark> INFO  http GET /api/users/<mark>45838</mark> <mark>200</mark> <mark>19ms</mark>
+<mark>2026-12-04T14:00:00.021Z</mark> INFO  http GET /api/users/<mark>68752</mark> <mark>200</mark> <mark>34ms</mark>
+<mark>2026-12-04T14:00:00.028Z</mark> INFO  http GET /api/users/<mark>23342</mark> <mark>200</mark> <mark>73ms</mark></pre>
+<p>All three become one pattern:</p>
+<pre tabindex="0" aria-label="The resulting pattern">&lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; INFO http GET /api/users/&lt;NUM&gt; &lt;NUM&gt; &lt;NUM&gt;</pre>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="cols">
+<div class="stack">
+<h2>A million lines in about a quarter of a second</h2>
+<p>logscan is written in Rust and splits the file across all your CPU cores.</p>
+</div>
+<div class="stack">
+<dl class="bars">
+<dt>All cores</dt><dd><i style="--w:24%"></i><b>268 ms</b></dd>
+<dt>One core</dt><dd><i style="--w:70%"></i><b>784 ms</b></dd>
+</dl>
+<p class="small">Median of 40 runs on a 1,000,000-line, 64.7 MiB synthetic log, on a cloud VM with 4 vCPUs. Parsing only: reading the file and printing are not included. <a href="{{repo}}#benchmarks">Benchmark details</a></p>
+</div>
+</div>
+</section>
+
+<section class="band">
+<h2>Common questions</h2>
+<div class="qa">
+<div><h3>How do I analyze a log file that is too big for an AI model?</h3><p>Summarize it first. Run <code>logscan summarize app.log --max-tokens 2000</code> and paste the result into your chat, or connect the MCP server so the agent does it itself.</p></div>
+<div><h3>Does my log leave my computer?</h3><p>logscan runs locally and only reads the file. If you use it through an AI agent, the summary goes to that agent’s model. Example lines are printed as they are, so check for secrets before sharing them.</p></div>
+<div><h3>Which log formats work?</h3><p>Plain text with one entry per line, and JSON lines, including mixed files and Docker’s JSON wrapper. No format has to be configured. Each line of a multi-line stack trace is treated as its own entry.</p></div>
+<div><h3>How large can the file be?</h3><p>The whole file is loaded into memory, so it has to fit in your RAM. Streaming for multi-gigabyte files is on the roadmap.</p></div>
+<div><h3>Are the token counts exact?</h3><p>No. They are estimated as one token per four characters, a common rule of thumb. The exact number depends on the model.</p></div>
+<div><h3>Can I use it in scripts?</h3><p>Yes. <code>--json</code> prints structured output, and a file name of <code>-</code> reads from standard input, as in <code>journalctl | logscan summarize -</code>.</p></div>
+</div>
+</section>
+
+<section class="band end">
+<div class="cols">
+<h2>Try it on a sample log</h2>
+<div class="stack">
+<pre class="copy">cargo install logscan-cli
+logscan generate app.log
+logscan summarize app.log</pre>
+<p>You need Rust first. <a href="{{root}}setup/{{index}}">The setup page</a> covers that, your own logs and AI agents.</p>
+</div>
+</div>
+</section>
+</main>
