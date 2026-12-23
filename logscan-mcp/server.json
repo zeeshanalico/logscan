@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.zeeshanalico/logscan-mcp",
+  "title": "logscan",
+  "description": "Summarize huge log files into a few patterns that fit a token budget, keeping rare errors visible.",
+  "repository": {
+    "url": "https://github.com/zeeshanalico/logscan",
+    "source": "github",
+    "subfolder": "logscan-mcp"
+  },
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "cargo",
+      "identifier": "logscan-mcp",
+      "version": "0.1.1",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
