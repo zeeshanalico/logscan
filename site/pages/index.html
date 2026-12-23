@@ -5,6 +5,7 @@
 <div class="stack">
 <p>logscan analyzes large log files. It groups every line into a pattern, counts them, and keeps the rare errors in view. Run it in your terminal, or let an AI agent call it over MCP.</p>
 <pre class="copy">cargo install logscan-cli</pre>
+<p>No Rust? <a href="{{root}}setup/{{index}}#download-it">Download it for Windows, macOS or Linux</a></p>
 </div>
 </div>
 <!-- Drawn from the real output of: logscan generate app.log --lines 1000000 && logscan summarize app.log
@@ -57,11 +58,10 @@ first seen at line 609836
 <div class="stack">
 <h2>Give Claude Code a log bigger than its context window</h2>
 <p>An AI agent can’t read a 65 MB log, so it samples and guesses. <code>logscan-mcp</code> is an MCP server that lets the agent call logscan itself.</p>
-<p>It works with MCP clients that can start a local server. <a href="{{root}}setup/{{index}}#connect-an-ai-agent">See the setup steps</a></p>
+<p>The server comes with the logscan download, or from <code>cargo install logscan-mcp</code>. It works with MCP clients that can start a local program. <a href="{{root}}setup/{{index}}#connect-an-ai-agent">See the setup steps</a></p>
 </div>
 <div class="stack">
-<pre class="copy">cargo install logscan-mcp
-claude mcp add logscan -- logscan-mcp</pre>
+<pre class="copy">claude mcp add logscan -- logscan-mcp</pre>
 <h3>Then ask, for example</h3>
 <p>“Summarize /var/log/app.log and show me the rare errors.”</p>
 <h3>What the agent can call</h3>
@@ -120,10 +120,9 @@ claude mcp add logscan -- logscan-mcp</pre>
 <div class="cols">
 <h2>Try it on a sample log</h2>
 <div class="stack">
-<pre class="copy">cargo install logscan-cli
-logscan generate app.log
+<pre class="copy">logscan generate app.log
 logscan summarize app.log</pre>
-<p>You need Rust first. <a href="{{root}}setup/{{index}}">The setup page</a> covers that, your own logs and AI agents.</p>
+<p><a href="{{root}}setup/{{index}}">Install logscan first</a>. The setup page also covers your own logs and AI agents.</p>
 </div>
 </div>
 </section>
