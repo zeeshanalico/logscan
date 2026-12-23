@@ -76,7 +76,7 @@ logscan first replaces numbers and ids, then finds the prefix that most lines sh
 
 Two lines can share a pattern only if they have the same number of words and start with the same two words after the prefix. If many different words appear in one of those places, such as user names, that place doesn't have to match. `--similarity` is the share of the words after the prefix that must match. Numbers, ids and other values count as words here, but matching values alone aren't enough: at least about half of the real words must match too.
 
-Some lines are kept apart whatever the similarity: lines with an error word or `warn` never join lines without one, lines of different levels stay separate if nearly every line has a level, and short messages that differ in one word, such as `link up` and `link down`, share a pattern only if there are more than 8 variants.
+Some lines are kept apart whatever the similarity: lines with an error word or `warn` never join lines without one, lines of different levels stay separate if nearly every line has a level, and messages that differ in one word, such as `link up` and `link down`, share a pattern only if there are more than 8 variants. In messages of more than 4 words, that word must be a plain one, and not follow a word such as `user` or `from`, where a name is expected.
 
 The default suits most logs.
 

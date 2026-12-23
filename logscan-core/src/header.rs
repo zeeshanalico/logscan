@@ -14,6 +14,7 @@
 //!   level soon after it. Or the same text follows different words, as it does after a host name.
 //!   That case also needs a `name:` next, as in `web-1 sshd[24200]:`. Otherwise `Starting` and
 //!   `Stopping` would pass for host names in a log of services that start and stop.
+//!   So does a column of programs or addresses, such as `chrome.exe` or `example.com:443`.
 //!
 //! Lines of several lengths must follow the header. That stops it from growing into the message
 //! when most lines say the same thing.
@@ -32,7 +33,7 @@ use std::sync::Arc;
 use crate::drain::WILDCARD;
 use crate::fnv::Fnv;
 use crate::json::tokenize_json;
-use crate::mask::tokenize;
+use crate::mask::{self, tokenize};
 use crate::sample::Sample;
 use crate::trace;
 
@@ -42,6 +43,12 @@ const MIN_LENGTHS: usize = 3;
 const NEARLY_ALL: f64 = 0.9;
 /// Share of lines whose text after a word must also follow another word there.
 const INDEPENDENT: f64 = 0.3;
+
+/// Extensions of source code. `main.rs:42` is a place in a program, not an address.
+const SOURCE_CODE: &[&str] = &[
+    "c", "cc", "cpp", "cs", "go", "h", "hpp", "java", "js", "kt", "php", "py", "rb", "rs", "scala",
+    "swift", "ts",
+];
 
 /// How many tokens after a field its level may follow.
 const LEVEL_DISTANCE: usize = 3;
@@ -106,6 +113,7 @@ pub(crate) struct Header {
 
 impl Header {
     /// Find the header of a log. `depth` is `Config::prefix_depth`.
+    #[cfg(test)]
     pub fn detect(sample: &Sample, depth: usize) -> Self {
         let lines = text_lines(sample);
         Header::new(columns(&lines), &lines, depth)
@@ -163,12 +171,13 @@ impl Header {
             .map(|(_, t)| t.as_ref())
     }
 
-    /// Hash of the first `depth` tokens after the header, leaving out variable ones.
+    /// Hash of the first `depth` tokens after the header, leaving out variable ones, programs and
+    /// addresses.
     pub fn path<T: AsRef<str>>(&self, tokens: &[T], skip: usize, depth: usize) -> u64 {
         let mut h = Fnv::new();
         h.write(&(skip as u64).to_le_bytes());
         for t in tokens[skip..].iter().take(depth) {
-            let t = if self.variable.contains(&h.finish()) {
+            let t = if self.variable.contains(&h.finish()) || is_party(t.as_ref()) {
                 WILDCARD
             } else {
                 t.as_ref()
@@ -280,6 +289,28 @@ fn is_bracketed(token: &str) -> bool {
     token.starts_with('[') && token.trim_end_matches(':').ends_with(']')
 }
 
+/// Is the token a program such as `chrome.exe`, or an address such as `example.com:<NUM>`? Many can
+/// do the same thing.
+fn is_party(token: &str) -> bool {
+    let is_name = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    };
+    if let Some(program) = token.strip_suffix(".exe") {
+        return is_name(program);
+    }
+    let Some(host) = token.strip_suffix(":<NUM>") else {
+        return false;
+    };
+    host == mask::IP
+        || host == mask::ID
+        || is_name(host)
+            && host
+                .rsplit_once('.')
+                .is_some_and(|(_, end)| !SOURCE_CODE.contains(&end))
+}
+
 fn columns(sample: &[Tokens]) -> Vec<Column> {
     let mut header = Vec::new();
     let mut lines: Vec<&Tokens> = sample.iter().collect();
@@ -328,7 +359,11 @@ fn column(lines: &[&Tokens], at: usize, total: usize) -> Option<Column> {
                     .count(),
             )
         });
-        if before_level || nearly_all(count(is_bracketed)) || is_independent(lines, at) {
+        if before_level
+            || nearly_all(count(is_bracketed))
+            || nearly_all(count(is_party))
+            || is_independent(lines, at)
+        {
             return Some(Column::Field);
         }
     }
@@ -450,6 +485,27 @@ mod tests {
         let formats = Formats::detect(&[similar.as_str(), varied].map(Sample::of), 2);
         assert_eq!(formats.of_file, [0, 0]);
         assert_eq!(formats.headers[0].columns.len(), 3);
+    }
+
+    #[test]
+    fn programs_and_addresses_are_fields() {
+        let mut text = String::new();
+        for i in 0..60 {
+            let program = ["chrome.exe", "Dropbox.exe", "git-remote.exe"][i % 3];
+            let host = ["a.example.com", "example.org", "10.0.0.1"][i / 3 % 3];
+            let message = ["open", "close, 7 bytes sent", "error : canceled"][i / 9 % 3];
+            text += &format!("[10.30 16:49:06] {program} - {host}:443 {message}\n");
+        }
+        assert_eq!(header(&text), "[<NUM> <NUM>:<NUM>:<NUM>] (field) - (field)");
+        for token in [
+            "main.rs:<NUM>",
+            "<NUM>:<NUM>",
+            "done.",
+            "Orders.java:<NUM>",
+            "x:<NUM>",
+        ] {
+            assert!(!is_party(token), "{token}");
+        }
     }
 
     #[test]
