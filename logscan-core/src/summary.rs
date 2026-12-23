@@ -28,6 +28,18 @@ const ERROR_WORDS: &[&str] = &[
     "abort",
 ];
 
+/// Does the text contain one of `ERROR_WORDS`, in any case?
+pub(crate) fn looks_like_error(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    (0..bytes.len()).any(|i| {
+        ERROR_WORDS.iter().any(|w| {
+            bytes[i..]
+                .get(..w.len())
+                .is_some_and(|b| b.eq_ignore_ascii_case(w.as_bytes()))
+        })
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct SummaryOptions {
     pub max_tokens: usize,
@@ -151,10 +163,9 @@ pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
 
 fn to_pattern(c: &Cluster, total: u64) -> Pattern {
     let template = c.template_string();
-    let lower = template.to_ascii_lowercase();
     Pattern {
         id: c.id(),
-        flagged: ERROR_WORDS.iter().any(|w| lower.contains(w)),
+        flagged: looks_like_error(&template),
         percent: if total == 0 {
             0.0
         } else {
