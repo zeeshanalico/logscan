@@ -68,7 +68,7 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 | `since` | none | Return only lines since this time |
 | `similarity` | 0.5 | Must match the value given to `summarize` or `diff` |
 
-`diff`, `times` and `show`'s `since` need a version newer than 0.1.2.
+`diff`, `times` and `show`'s `since` need version 0.2.0 or newer.
 
 The agent sees the same text as the [command line](analyze-large-log-files.md) prints, and the ids work in both.
 

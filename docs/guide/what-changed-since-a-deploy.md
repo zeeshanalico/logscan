@@ -6,7 +6,7 @@ order: 3.5
 
 When something breaks after a deploy, run `logscan diff app.log --since 15:10` with the time of the deploy. It compares the log before and after that time, and lists the patterns that are new or clearly more common since then, errors first.
 
-`diff`, `summarize --times` and `show --since` need a version newer than 0.1.2.
+`diff`, `summarize --times` and `show --since` need version 0.2.0 or newer.
 
 ## Compare before and after
 

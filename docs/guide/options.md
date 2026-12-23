@@ -4,7 +4,7 @@ order: 7
 ---
 # logscan options reference
 
-logscan has four commands: `summarize` groups a log into patterns, `diff` compares it before and after a time, `show` prints the real lines behind one pattern, and `generate` writes a sample log. This page explains every option. `diff`, `--times` and `show --since` need a version newer than 0.1.2.
+logscan has four commands: `summarize` groups a log into patterns, `diff` compares it before and after a time, `show` prints the real lines behind one pattern, and `generate` writes a sample log. This page explains every option. `diff`, `--times` and `show --since` need version 0.2.0 or newer.
 
 ## logscan summarize
 
