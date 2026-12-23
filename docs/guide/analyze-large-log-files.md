@@ -57,6 +57,7 @@ The replaced parts are:
 | `<ID>` | Any other text with a digit in it | `replica-3` |
 | `<DAY>`, `<MONTH>` | The name of a day or month in a date | `Sun`, `Dec` |
 | `<*>` | A word that differs between the lines in the group | `root`, `admin` |
+| `…` | The rest of a long header, or of a very long line. `show` prints lines in full | |
 
 So the `<ID>:<NUM>:<NUM>` at the start of each pattern above is the timestamp, such as `2026-12-04T15:11:08.845Z`.
 
