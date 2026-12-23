@@ -8,6 +8,8 @@
 //!   share of the lines have one in the same place and format.
 //! - A missing year or day follows from the order of the lines: `23:59:58` followed by
 //!   `00:00:03` is the next day.
+//! - A few times that are far from those around them come from a clock that was wrong, such as one
+//!   that starts in 1970. Their lines get the time of the line above too, and a note says so.
 //! - Times are kept as the log wrote them. A log that doesn't state its time zone is never
 //!   converted.
 //!
@@ -27,6 +29,7 @@ use crate::blocks::{changed, in_order, Blocks};
 use crate::files::list;
 use crate::sample::Sample;
 use crate::stamp::{self, civil, with_year, Detail, Layout, Stamp, DAY, HOUR, MINUTE, SECOND};
+use crate::summary::group_digits;
 
 /// A layout must account for at least 1 in this many timestamps, or it is ignored.
 const MIN_LAYOUT_SHARE: usize = 20;
@@ -37,6 +40,15 @@ const MAX_BUCKETS: i64 = 12;
 /// A log that changes its offset more often than this mixes time zones, so which one it used at
 /// a given time has no answer.
 const MAX_OFFSET_RUNS: usize = 100_000;
+
+/// A step of more than this between two lines starts a new [`Run`].
+const LONG_STEP: i64 = 30 * DAY;
+/// Wrong times are at most 1 in this many. More of them are taken to be right.
+const MIN_WRONG_SHARE: usize = 20;
+/// Clocks that were never set start in 1970, and some a few years later. Logs don't.
+const OLDEST_LOG: i64 = 10 * 365 * DAY;
+/// Look for wrong times only in a file with fewer runs than this.
+const MAX_RUNS: usize = 100_000;
 
 /// Why a log's times could not be used. The message is meant for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +128,8 @@ pub(crate) struct Clock {
     /// The last timestamp, or a date to start from.
     previous: Option<i64>,
     current: Option<Moment>,
+    /// Instants from a wrong clock, as first and last of each group.
+    wrong: Arc<[(i64, i64)]>,
 }
 
 impl Clock {
@@ -144,6 +158,7 @@ impl Clock {
             utc: false,
             previous: stamps().find(|s| s.detail == Detail::Full).map(|s| s.wall),
             current: None,
+            wrong: Arc::default(),
         };
         Some(LearnedClock {
             detail: stamps().map(|s| s.detail).max()?,
@@ -159,6 +174,7 @@ impl Clock {
             .map(|(stamp, _)| stamp)
     }
 
+    /// Go on to the next timestamp.
     fn advance(&mut self, stamp: Stamp) -> Moment {
         let wall = complete(stamp, self.previous);
         self.previous = Some(wall);
@@ -169,7 +185,9 @@ impl Clock {
         if self.utc {
             moment = Moment::at(moment.instant(), Some(0));
         }
-        self.current = Some(moment);
+        if !is_within(&self.wrong, moment) {
+            self.current = Some(moment);
+        }
         moment
     }
 
@@ -322,6 +340,119 @@ struct OffsetRun {
     last_wall: i64,
 }
 
+/// Consecutive timestamps of a file without a long step between them.
+struct Run {
+    /// The first and the last one in the file.
+    start: Moment,
+    end: Moment,
+    /// The earliest and the latest one.
+    first: Moment,
+    last: Moment,
+    count: usize,
+    offsets: Vec<OffsetRun>,
+}
+
+impl Run {
+    fn new(start: Moment) -> Self {
+        Run {
+            start,
+            end: start,
+            first: start,
+            last: start,
+            count: 0,
+            offsets: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, moment: Moment) {
+        self.end = moment;
+        self.count += 1;
+        if moment.instant() < self.first.instant() {
+            self.first = moment;
+        }
+        if moment.instant() >= self.last.instant() {
+            self.last = moment;
+        }
+        let run = self.offsets.last_mut();
+        if let Some(run) = run.filter(|r| r.offset == moment.offset) {
+            run.last_wall = run.last_wall.max(moment.wall);
+        } else if self.offsets.len() < MAX_OFFSET_RUNS {
+            self.offsets.push(OffsetRun {
+                offset: moment.offset,
+                last_wall: moment.wall,
+            });
+        }
+    }
+}
+
+/// `groups` are first and last instants.
+fn is_within(groups: &[(i64, i64)], moment: Moment) -> bool {
+    let instant = moment.instant();
+    (groups.iter()).any(|(first, last)| (*first..=*last).contains(&instant))
+}
+
+/// Find the times that a wrong clock wrote, as the first and last instant of each group.
+///
+/// They are few, far from all others, and either too old for a log or out of order: the lines
+/// before and after them agree with each other, but not with them.
+fn wrong_times(runs: &[Run]) -> Vec<(i64, i64)> {
+    if runs.len() < 2 || runs.len() >= MAX_RUNS {
+        return Vec::new();
+    }
+    let span = |run: &Run| (run.first.instant(), run.last.instant());
+    let mut by_time: Vec<&Run> = runs.iter().collect();
+    by_time.sort_by_key(|run| span(run));
+    let mut groups: Vec<((i64, i64), usize)> = Vec::new();
+    for run in by_time {
+        let (first, last) = span(run);
+        match groups.last_mut() {
+            Some((group, count)) if first - group.1 <= LONG_STEP => {
+                group.1 = group.1.max(last);
+                *count += run.count;
+            }
+            _ => groups.push(((first, last), run.count)),
+        }
+    }
+    let total: usize = runs.iter().map(|run| run.count).sum();
+    let (few, many): (Vec<_>, Vec<_>) =
+        (groups.into_iter()).partition(|(_, count)| count * MIN_WRONG_SHARE <= total);
+    let is_common: Vec<bool> = (runs.iter())
+        .map(|run| {
+            many.iter()
+                .any(|(group, _)| is_within(&[*group], run.first))
+        })
+        .collect();
+
+    // The common run before each one, and the one after it.
+    let mut before = vec![None; runs.len()];
+    let mut after = vec![None; runs.len()];
+    let mut nearest = None;
+    for i in 0..runs.len() {
+        before[i] = nearest;
+        nearest = if is_common[i] { Some(i) } else { nearest };
+    }
+    nearest = None;
+    for i in (0..runs.len()).rev() {
+        after[i] = nearest;
+        nearest = if is_common[i] { Some(i) } else { nearest };
+    }
+    let out_of_order = |i: usize| match (before[i], after[i]) {
+        (Some(before), Some(after)) => {
+            let (first, last) = span(&runs[i]);
+            first < runs[before].end.instant() || last > runs[after].start.instant()
+        }
+        _ => false,
+    };
+    // In a log of a clock that was never set, all times are old.
+    let is_recent = many.iter().any(|(group, _)| group.0 >= OLDEST_LOG);
+    let mut wrong: Vec<(i64, i64)> = few.into_iter().map(|(group, _)| group).collect();
+    wrong.retain(|&group| {
+        is_recent && group.1 < OLDEST_LOG
+            || (0..runs.len()).any(|i| is_within(&[group], runs[i].first) && out_of_order(i))
+    });
+    wrong
+}
+
 pub(crate) struct Timeline {
     /// How each block of each file starts, so that they can be read independently of each other.
     /// Empty for a file without times.
@@ -347,10 +478,9 @@ impl Timeline {
             ..
         } = Clocks::learn(samples, &names(blocks))?;
         let mut current = finders.clone();
-        let mut clocks: Vec<Vec<Clock>> = vec![Vec::new(); finders.len()];
-        let mut starts = vec![None; finders.len()];
-        let mut offsets: Vec<OffsetRun> = Vec::new();
-        let mut spans: Vec<Option<(Moment, Moment)>> = vec![None; finders.len()];
+        // With the number of runs before each block.
+        let mut clocks: Vec<Vec<(Clock, usize)>> = vec![Vec::new(); finders.len()];
+        let mut runs: Vec<Vec<Run>> = finders.iter().map(|_| Vec::new()).collect();
         blocks.each(
             |block| -> (usize, Vec<Stamp>) {
                 let file = block.file;
@@ -365,52 +495,93 @@ impl Timeline {
                 let Some(clock) = &mut current[file] else {
                     return;
                 };
-                clocks[file].push(clock.clone());
+                let runs = &mut runs[file];
+                clocks[file].push((clock.clone(), runs.len()));
                 for stamp in stamps {
                     let moment = clock.advance(stamp);
-                    starts[file].get_or_insert(moment);
-                    let (first, last) = spans[file].get_or_insert((moment, moment));
-                    if moment.instant() < first.instant() {
-                        *first = moment;
+                    let is_next = runs.last().is_some_and(|run| {
+                        let step = moment.instant() - run.end.instant();
+                        step.abs() <= LONG_STEP || runs.len() >= MAX_RUNS
+                    });
+                    if !is_next {
+                        runs.push(Run::new(moment));
                     }
-                    if moment.instant() >= last.instant() {
-                        *last = moment;
-                    }
-                    let run = offsets.last_mut().filter(|r| r.offset == moment.offset);
-                    if let Some(run) = run {
-                        run.last_wall = run.last_wall.max(moment.wall);
-                    } else if offsets.len() < MAX_OFFSET_RUNS {
-                        offsets.push(OffsetRun {
-                            offset: moment.offset,
-                            last_wall: moment.wall,
-                        });
-                    }
+                    runs.last_mut().expect("there is a run").add(moment);
                 }
             },
         )?;
+
+        let mut offsets: Vec<OffsetRun> = Vec::new();
+        let mut spans: Vec<Option<(Moment, Moment)>> = Vec::new();
+        let mut settled: Vec<Vec<Clock>> = Vec::new();
+        let mut ignored: Vec<(Moment, usize)> = Vec::new();
+        for (runs, clocks) in runs.into_iter().zip(clocks) {
+            // A year or a day that was filled in depends on the lines before.
+            let wrong: Arc<[(i64, i64)]> = match detail {
+                Detail::Full => wrong_times(&runs).into(),
+                _ => Arc::default(),
+            };
+            let is_wrong = |run: &Run| is_within(&wrong, run.first);
+            let right = || runs.iter().filter(|run| !is_wrong(run));
+            let start = right().next().map(|run| run.start);
+            if !clocks.is_empty() && start.is_none() {
+                return Err(changed().into());
+            }
+            let first = right().map(|run| run.first).min_by_key(|m| m.instant());
+            let last = right().map(|run| run.last).max_by_key(|m| m.instant());
+            spans.push(first.zip(last));
+            // The end of the last right run before each one.
+            let mut end = start;
+            let mut ends = vec![start];
+            for run in &runs {
+                if !is_wrong(run) {
+                    end = Some(run.end);
+                }
+                ends.push(end);
+            }
+            let settle = |(mut clock, runs_before): (Clock, usize)| {
+                if runs_before == 0 || is_wrong(&runs[runs_before - 1]) {
+                    clock.current = ends[runs_before];
+                }
+                clock.wrong = wrong.clone();
+                clock
+            };
+            settled.push(clocks.into_iter().map(settle).collect());
+            ignored.extend(
+                (runs.iter().filter(|run| is_wrong(run))).map(|run| (run.start, run.count)),
+            );
+            let right = (runs.into_iter()).filter(|run| !is_within(&wrong, run.first));
+            offsets.extend(right.flat_map(|run| run.offsets));
+        }
 
         // The samples had timestamps, so the logs have some too.
         let all = || spans.iter().flatten();
         let first = all().map(|(first, _)| *first).min_by_key(|m| m.instant());
         let last = all().map(|(_, last)| *last).max_by_key(|m| m.instant());
         let (first, last) = first.zip(last).ok_or_else(changed)?;
-        for (clocks, start) in clocks.iter_mut().zip(starts) {
-            if !clocks.is_empty() && start.is_none() {
-                return Err(changed().into());
-            }
-            for clock in clocks {
-                clock.current = clock.current.or(start);
-            }
-        }
-        Ok(Timeline {
-            clocks,
+        let mut timeline = Timeline {
+            clocks: settled,
             offsets,
             first,
             last,
             files: spans,
             detail,
             notes,
-        })
+        };
+        if let Some((example, _)) = ignored.first() {
+            let count: usize = ignored.iter().map(|(_, count)| count).sum();
+            timeline.notes.push(format!(
+                "{} with a time far from the lines around, such as {}. Taken as a wrong clock, so \
+                 the time of the line above is used instead",
+                if count == 1 {
+                    "1 line".to_string()
+                } else {
+                    format!("{} lines", group_digits(count as u64))
+                },
+                timeline.format(*example)
+            ));
+        }
+        Ok(timeline)
     }
 
     /// Reads the times of the lines in one block of a file, if it has any.
@@ -725,6 +896,57 @@ mod tests {
             Ok(moment) => timeline.format(moment),
             Err(e) => e.to_string(),
         }
+    }
+
+    fn day_with(at: usize, line: &str) -> String {
+        let mut lines: Vec<String> = (0..60)
+            .map(|i| format!("2026-12-04T14:{i:02}:00Z tick"))
+            .collect();
+        lines.insert(at, line.to_string());
+        lines.join("\n")
+    }
+
+    #[test]
+    fn a_wrong_clock_is_ignored() {
+        for time in ["1970-01-01T00:00:03Z", "2038-01-19T03:14:07Z"] {
+            let text = day_with(30, &format!("{time} boot"));
+            assert_eq!(times(&text)[29..32].join(" "), {
+                "2026-12-04 14:29:00Z 2026-12-04 14:29:00Z 2026-12-04 14:30:00Z"
+            });
+            let timeline = read(&text);
+            assert_eq!(timeline.format(timeline.first), "2026-12-04 14:00:00Z");
+            assert_eq!(timeline.format(timeline.last), "2026-12-04 14:59:00Z");
+            assert_eq!(timeline.notes.len(), 1);
+            assert!(
+                timeline.notes[0].starts_with("1 line with a time far from"),
+                "{:?}",
+                timeline.notes
+            );
+            assert_eq!(located(&text, "15:10"), {
+                "nothing to compare: the log ends at 2026-12-04 14:59:00Z, before \
+                 2026-12-04 15:10:00Z"
+            });
+        }
+        // The clock is set soon after the start.
+        let text = day_with(0, "1970-01-01T00:00:03Z boot");
+        assert_eq!(times(&text)[0], "2026-12-04 14:00:00Z");
+        let text = day_with(60, "1970-01-01T00:00:03Z boot");
+        assert_eq!(times(&text)[60], "2026-12-04 14:59:00Z");
+    }
+
+    #[test]
+    fn times_that_may_be_right_are_kept() {
+        // Old lines of a quiet log, in order.
+        let text = day_with(0, "2024-02-03T10:00:00Z installed");
+        assert_eq!(times(&text)[0], "2024-02-03 10:00:00Z");
+        // The clock was never set.
+        let text = day_with(0, "1970-01-01T00:00:03Z boot").replace("2026-12", "1970-03");
+        assert_eq!(times(&text)[0], "1970-01-01 00:00:03Z");
+        // Too many to be a mistake.
+        let old = "2025-01-01T00:00:00Z import\n".repeat(10);
+        let text = day_with(30, old.trim_end());
+        assert_eq!(times(&text)[30], "2025-01-01 00:00:00Z");
+        assert!(read(&text).notes.is_empty());
     }
 
     #[test]
