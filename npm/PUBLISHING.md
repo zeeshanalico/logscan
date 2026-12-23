@@ -16,7 +16,7 @@ You need [Node.js](https://nodejs.org), which includes `npm`. On Windows, use Co
 
    ```bash
    npm login
-   npm publish ./logscan-mcp-0.4.0.tgz
+   npm publish ./logscan-mcp-0.5.0.tgz
    ```
 
    Both open the browser to confirm that it's you.

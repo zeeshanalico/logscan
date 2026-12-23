@@ -5,7 +5,7 @@ description: "Every logscan command and option: summarize, diff, show, trace, wa
 ---
 # logscan options reference
 
-logscan has six commands: `summarize` groups a log into patterns, `diff` compares it before and after a time, `show` prints the real lines behind one pattern, `trace` follows one request, `watch` waits for new errors, and `generate` writes a sample log. This page explains every option. `diff`, `--times` and `show --since` need version 0.2.0 or newer. Several files, folders and `.gz` files need 0.3.0 or newer, and `trace` needs 0.4.0. `watch` is newer than 0.4.0 and not released yet.
+logscan has six commands: `summarize` groups a log into patterns, `diff` compares it before and after a time, `show` prints the real lines behind one pattern, `trace` follows one request, `watch` waits for new errors, and `generate` writes a sample log. This page explains every option. `diff`, `--times` and `show --since` need version 0.2.0 or newer. Several files, folders and `.gz` files need 0.3.0 or newer, `trace` needs 0.4.0, and `watch` needs 0.5.0.
 
 ## logscan summarize
 

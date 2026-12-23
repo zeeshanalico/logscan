@@ -7,7 +7,7 @@ description: "Watch a log while it is being written and see only new kinds of er
 
 To see new errors as they happen, run `logscan watch app.log` and leave it open. It prints each kind of error once, when it first appears. An error that the log already had, or that comes back a thousand times, doesn't fill your screen as it does with `tail -f`.
 
-`watch` is not in version 0.4.0. Until the next release, [build logscan from its repository](https://github.com/zeeshanalico/logscan#quick-start).
+This needs version 0.5.0 or newer.
 
 ## Watch a file
 

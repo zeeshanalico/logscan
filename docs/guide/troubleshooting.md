@@ -18,11 +18,11 @@ Check `cargo --version`. logscan needs Rust 1.89 or newer. An older version stop
 ## `no pattern with id ...`
 
 ```console
-$ logscan show OpenSSH_2k.log 31bf8e40
-Error: no pattern with id 31bf8e40; run `logscan summarize` to list ids
+$ logscan show OpenSSH_2k.log e134e312
+Error: no pattern with id e134e312; run `logscan summarize` with the same files to list ids
 ```
 
-This id came from `summarize --similarity 0.7`, and `show` was run without it. Use the same `--similarity` in both commands.
+This id came from `summarize --similarity 0.9`, and `show` was run without it. Use the same `--similarity` in both commands.
 
 It also happens in these cases:
 
