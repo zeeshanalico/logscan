@@ -103,7 +103,12 @@ impl LogscanServer {
             fits a token budget: the most frequent patterns, plus rare ones (error-like first) \
             with an example line. A crash with its stack trace is one pattern, with the line of \
             code that caused it. Each pattern has an id to pass to `show`.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            title = "Summarize a log file",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn summarize(
         &self,
@@ -116,7 +121,12 @@ impl LogscanServer {
         description = "Compare a log file before and after a time, such as a deploy or the start \
             of an incident. Returns the patterns that are new or clearly more common since then, \
             errors first, with an example line. The log needs timestamps.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            title = "Compare a log before and after a time",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn diff(&self, Parameters(args): Parameters<DiffArgs>) -> Result<String, String> {
         run_blocking(move || run_diff(&args)).await
@@ -125,7 +135,12 @@ impl LogscanServer {
     #[tool(
         description = "Show the first raw log lines, or whole stack traces, that match one pattern id \
             from `summarize` or `diff`.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            title = "Show the lines of a pattern",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn show(&self, Parameters(args): Parameters<ShowArgs>) -> Result<String, String> {
         run_blocking(move || run_show(&args)).await
