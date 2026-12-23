@@ -40,7 +40,7 @@ This appears if an error had at least 10 entries in the last minute, and at leas
 
 The average comes from the timestamps in the file, so it is known from the start. Minutes in which nothing was written don't count. For a pipe, or a file without timestamps, logscan needs to watch for 5 minutes first. The same goes for an error that has just appeared for the first time.
 
-This needs a version newer than 0.5.0.
+This needs version 0.6.0 or newer.
 
 ## Watch a container or service
 
