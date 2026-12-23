@@ -219,6 +219,17 @@ impl Cluster {
             h.write(b" at ");
             h.write(location.as_bytes());
         }
+        // `job fail7 done` and `job x7 done` are different patterns with the same template,
+        // `job <ID> done`. If the template doesn't show the error, only the id tells them apart.
+        let shown = Severity::of(&self.template.join(" "));
+        for (is_hidden, mark) in [
+            (self.flagged && !shown.flagged, b" !!"),
+            (self.warning && !shown.warning, b" !w"),
+        ] {
+            if is_hidden {
+                h.write(mark);
+            }
+        }
         let h = h.finish();
         format!("{:08x}", (h ^ (h >> 32)) as u32)
     }
@@ -1021,6 +1032,29 @@ mod tests {
         assert_eq!(clusters.len(), 3);
         assert_eq!(clusters[0].template_string(), "<NUM>:<NUM>:<NUM> INFO");
         assert_eq!(clusters[0].count, 2);
+    }
+
+    #[test]
+    fn a_hidden_error_word_gives_another_id() {
+        let mut text = String::new();
+        for i in 0..20 {
+            text.push_str(&format!("INFO job task{i} finished ok\n"));
+        }
+        text.push_str("INFO job warn1 finished ok\n");
+        text.push_str("INFO job fail1 finished ok\nINFO job timeout2 finished ok\n");
+        let clusters = parse(&text, &Config::default());
+        let template = "INFO job <ID> finished ok";
+        assert_eq!(templates(&clusters), [template; 3]);
+        assert!(clusters[1].flagged && !clusters[0].flagged);
+        let ids: Vec<String> = clusters.iter().map(Cluster::id).collect();
+        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+        // An error that can be seen doesn't change the id.
+        let visible = |flagged| Cluster {
+            template: vec!["ERROR".into(), "x".into()],
+            flagged,
+            ..clusters[0].clone()
+        };
+        assert_eq!(visible(true).id(), visible(false).id());
     }
 
     #[test]
