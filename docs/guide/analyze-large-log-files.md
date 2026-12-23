@@ -139,7 +139,7 @@ The file can be much larger than your RAM, because logscan keeps only a small pa
 
 Memory use grows with the number of CPU cores and of different patterns, and with very long lines. Add `--stats` to see the time for your log.
 
-logscan reads the file twice, and three times for `diff` and `--times`, so a slow disk makes a difference. The times above are for a file that was read shortly before, so that part of it was still in the system's cache. The first `summarize` of the 10.8 GB log took 99 seconds. Lines that are added to the log in the meantime are left out. Piped input can't be read twice, so logscan writes it to a temporary file if it is larger than 64 MB, and deletes the file when it is done. Set `TMPDIR` (`TMP` on Windows) if your usual temporary folder is too small for it.
+logscan reads files larger than 128 MB twice, and three times for `diff` and `--times`, so a slow disk makes a difference. The times above are for a file that was read shortly before, so that part of it was still in the system's cache. The first `summarize` of the 10.8 GB log took 99 seconds. Lines that are added to the log in the meantime are left out. Piped input can't be read twice, so logscan writes it to a temporary file if it is larger than 64 MB, and deletes the file when it is done. Set `TMPDIR` (`TMP` on Windows) if your usual temporary folder is too small for it.
 
 Versions before 0.2.0 load the whole file, so it has to fit in your free RAM.
 

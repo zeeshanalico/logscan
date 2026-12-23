@@ -1,6 +1,7 @@
 //! The files that are analyzed together: finding them in folders, and unpacking gzip.
 //!
-//! Nothing is unpacked to disk. A gzip file is decompressed again in every pass over it.
+//! Nothing is unpacked to disk. A gzip file is decompressed again in every pass over it, unless the
+//! logs are small enough to be kept in memory.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};

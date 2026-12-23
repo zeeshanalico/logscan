@@ -31,7 +31,7 @@
 //!
 //! ## Memory
 //!
-//! [`parse_reader`] does the same without loading the log. It reads the log twice, first to find
+//! [`parse_reader`] does the same without loading a large log. It goes through it twice, first to find
 //! the header, and keeps only a few chunks in memory at a time.
 //!
 //! ## Several files

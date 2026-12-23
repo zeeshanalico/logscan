@@ -39,7 +39,7 @@ Call `summarize` with absolute paths. In the result:
 - `first at line N` says where the pattern first appears, and `of api.log` in which file. `in 3 files` means
   that several files have it.
 - `caused at` names the line of the user's code that caused a crash. The whole stack trace is one entry
-  then. Versions up to 0.2.0 list every line of a stack trace separately.
+  then. Versions before 0.3.0 list every line of a stack trace separately.
 - Placeholders such as `<NUM>`, `<IP>` and `<*>` stand for the parts that vary.
 - `…` near the start of a line stands for the rest of a long header. `show` prints lines in full.
 

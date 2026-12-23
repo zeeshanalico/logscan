@@ -6,7 +6,7 @@ order: 3.2
 
 When an app crashes, its log has the error followed by a stack trace: dozens of lines that say which code was running. `logscan summarize app.log` shows each crash as one entry, with the error message, how many times it happened, and the line of your code that caused it.
 
-This works for Java, Python, Node and Rust, and needs a version newer than 0.2.0. Older versions show every line of a stack trace as a pattern of its own.
+This works for Java, Python, Node and Rust, and needs version 0.3.0 or newer. Older versions show every line of a stack trace as a pattern of its own.
 
 ## An example
 
