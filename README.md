@@ -61,6 +61,14 @@ Most other MCP clients take a JSON entry like this:
 }
 ```
 
+Or run it in Docker. The container only sees what you mount, so mount the log folder read-only at the
+same path:
+
+```bash
+docker build -t logscan-mcp .
+claude mcp add logscan -- docker run -i --rm -v /var/log:/var/log:ro logscan-mcp
+```
+
 Then ask, for example, *"Summarize /var/log/app.log and show me the rare errors."*
 
 | Tool | Arguments (default) |
