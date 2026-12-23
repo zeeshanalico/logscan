@@ -31,7 +31,7 @@ Most frequent:
   [bf780128]          45x   2.2%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: error: Received disconnect from <IP>: <NUM>: No more user authentication methods available. [preauth]
   [9ecc6d20]          34x   1.7%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Connection closed by <IP> [preauth]
   [e72fd266]          10x   0.5%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Did not receive identification string from <IP>
-  [0c7486c9]           8x   0.4%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: PAM <NUM> more authentication <*> logname= uid=<NUM> euid=<NUM> tty=ssh ruser= rhost=<IP>
+  [985f684b]           8x   0.4%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: PAM <NUM> more authentication <*> logname= uid=<NUM> euid=<NUM> tty=ssh ruser= rhost=<IP>
   [71d3e949]           7x   0.3%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: PAM service(sshd) ignoring max retries; <NUM> > <NUM>
   [838a516a]           7x   0.3%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Received disconnect from <IP>: <NUM>: Closed due to user request. [preauth]
   [c0229f62]           4x   0.2%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Failed none for invalid user <*> from <IP> port <NUM> <ID>

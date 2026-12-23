@@ -34,6 +34,8 @@ const MAX_MESSAGE_LINES: usize = 20;
 pub(crate) const MAX_LOOK_BACK: usize = MAX_MESSAGE_LINES + 6;
 /// A longer trace is cut into several. Endless recursion can fill a stack with thousands of frames.
 const MAX_LINES: usize = 5_000;
+/// Stands for the message of a trace that has none.
+pub(crate) const NO_MESSAGE: &str = "(stack trace without a message)";
 /// Words kept of an error and of its cause.
 const MAX_WORDS: usize = 50;
 
@@ -66,9 +68,11 @@ impl Trace {
     /// The error in one line of text.
     pub fn headline(&self, lines: &[&str]) -> String {
         let head = self.head.map_or(self.prefix.as_str(), |i| lines[i]);
-        format!("{} {}", head.trim_end(), self.details)
-            .trim()
-            .to_string()
+        let headline = format!("{} {}", head.trim_end(), self.details);
+        match headline.trim() {
+            "" => NO_MESSAGE.to_string(),
+            headline => headline.to_string(),
+        }
     }
 }
 
@@ -203,7 +207,10 @@ fn evidence(body: &str) -> Option<Evidence> {
     let text = body.trim_start();
     let indented = text.len() < body.len();
     match text.as_bytes().first()? {
-        b'a' => Frame::read(text, indented).map(|_| Evidence::Frame),
+        // Node prints the fields of an error in braces that open after its last frame.
+        b'a' => {
+            Frame::read(text.trim_end().trim_end_matches(" {"), indented).map(|_| Evidence::Frame)
+        }
         b'F' if indented => python_frame(text).map(|_| Evidence::Python),
         b'T' => text.starts_with(TRACEBACK).then_some(Evidence::Python),
         b'+' => text
@@ -1296,6 +1303,16 @@ after 30 s
              }",
             "Error: cart failed Caused by: Error: connect ECONNREFUSED 10.0.0.1:5432",
             "open (C:\\app\\db.js:7:3)",
+        );
+        // The first frame is also the last one.
+        assert_trace(
+            "Error: connect ECONNREFUSED 10.0.0.1:5432\n\
+             \x20   at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16) {\n\
+             \x20 errno: -111,\n\
+             \x20 code: 'ECONNREFUSED'\n\
+             }",
+            "Error: connect ECONNREFUSED 10.0.0.1:5432",
+            "",
         );
     }
 
