@@ -9,6 +9,10 @@
   "homepage": "https://github.com/zeeshanalico/logscan",
   "repository": "https://github.com/zeeshanalico/logscan",
   "license": "MIT",
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/zeeshanalico/logscan/blob/main/docs/guide/README.md",
+  "supportUrl": "https://github.com/zeeshanalico/logscan/issues",
+  "privacyPolicyUrl": "https://github.com/zeeshanalico/logscan/blob/main/plugins/logscan/README.md#privacy",
   "keywords": ["logs", "debugging", "errors", "crash", "mcp"],
   "mcpServers": "https://github.com/zeeshanalico/logscan/releases/download/v0.2.0/logscan-mcp.mcpb"
 }

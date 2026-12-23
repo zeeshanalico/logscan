@@ -17,6 +17,7 @@ Start a new session and ask about a log, for example:
 
 - *Why did my app crash? The log is in `logs/app.log`.*
 - *What went wrong in `/var/log/nginx/error.log` last night?*
+- *We deployed at 15:10. What is new in `logs/app.log` since then?*
 
 Or run `/logscan:analyze-logs`.
 
@@ -28,7 +29,14 @@ releases when the plugin loads. It runs on Windows (x64), macOS (Apple silicon a
 
 The server runs on your computer, only reads files, and sends nothing over the network. It can read
 any file your user account can. The summary and the lines it shows become part of your conversation
-with Claude, like any file Claude reads.
+with Claude, like any file Claude reads. The server keeps no copy of
+your logs.
+
+## Help
+
+If the tools don't appear, check `/mcp` and the **Errors** tab of `/plugin`. For other problems, see
+[Troubleshooting](https://github.com/zeeshanalico/logscan/blob/main/docs/guide/troubleshooting.md) or
+[open an issue](https://github.com/zeeshanalico/logscan/issues).
 
 ## License
 
