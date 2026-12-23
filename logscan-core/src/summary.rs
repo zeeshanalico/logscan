@@ -878,6 +878,21 @@ mod tests {
     }
 
     #[test]
+    fn a_trace_without_a_message_says_so() {
+        let text = "INFO up\n\n    at main (/app/a.js:1:2)\n    at run (/app/a.js:3:4)\n";
+        let text = render_text(&summarize(
+            &parse(text, &Config::default()),
+            &SummaryOptions::default(),
+        ));
+        assert!(
+            text.contains(
+                "!! (stack trace without a message)\n      caused at main (/app/a.js:1:2)"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn frequent_errors_come_before_rare_routine_lines() {
         let mut text = "INFO heartbeat ok\n".repeat(5_000);
         text += &"ERROR payment service unreachable\n".repeat(50);

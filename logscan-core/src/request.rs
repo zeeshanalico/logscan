@@ -343,9 +343,10 @@ impl Needle {
             });
             if let Some(form) = form {
                 let end = start + form.len();
-                let before = bytes[..start].iter().rev().copied();
+                let before = &bytes[..start];
+                let starts = ends_with_code(before) || self.ends(before.iter().rev().copied());
                 let after = bytes[end..].iter().copied();
-                found(start, end, self.ends(before) && self.ends(after));
+                found(start, end, starts && self.ends(after));
             }
         }
     }
@@ -365,6 +366,25 @@ impl Needle {
     fn is(&self, id: &str) -> bool {
         self.forms.iter().any(|form| form.eq_ignore_ascii_case(id))
     }
+}
+
+/// Does this end with a code whose last letter would otherwise look like a part of the next word: a
+/// terminal color such as `ESC[32m`, or a line break or tab in a JSON string?
+fn ends_with_code(text: &[u8]) -> bool {
+    if let [.., b'\\', b'n' | b'r' | b't'] = text {
+        return true;
+    }
+    let Some(color) = text.strip_suffix(b"m") else {
+        return false;
+    };
+    let numbers = color.iter().rev();
+    let len = numbers.take_while(|b| b.is_ascii_digit() || **b == b';');
+    let start = color[..color.len() - len.count()].strip_suffix(b"[");
+    start.is_some_and(|s| {
+        [&b"\x1b"[..], b"\\u001b", b"\\u001B"]
+            .iter()
+            .any(|escape| s.ends_with(escape))
+    })
 }
 
 fn is_word(b: u8) -> bool {
@@ -855,6 +875,13 @@ mod tests {
             )
             .replace("  +", "    +")
         );
+    }
+
+    #[test]
+    fn an_id_can_follow_a_color_or_an_escaped_line_break() {
+        let text = "a \x1b[32mreq-7\x1b[0m\nb \x1b[1;32mreq-7\nc {\"msg\":\"\\u001b[2mreq-7\\u001b[0m\"}\n\
+                    d {\"msg\":\"failed:\\nreq-7\"}\ne 32mreq-7\nf [32mreq-7\ng nreq-7";
+        assert_eq!(lines(&one(text, "req-7")), [1, 2, 3, 4]);
     }
 
     #[test]

@@ -11,6 +11,7 @@
 //! | syslog, without a year                             | `Dec  4 14:02:11`                 |
 //! | Android and klog, without a year                   | `12-04 14:02:11.123`, `I1204 ...` |
 //! | time of day only                                   | `14:02:11.123`                    |
+//! | any of these with AM or PM                         | `2026-12-04 2:02:11 PM`           |
 //! | seconds or milliseconds since 1970                 | `1796392931.123`                  |
 //!
 //! `12/04/2026` is left alone, because it can mean April or December. A time after a number is
@@ -426,7 +427,27 @@ impl<'a> Cursor<'a> {
             c.rest = &c.rest[len..];
             (len > 0).then(|| Cursor::new(&padded).digits(3))?
         });
+        let h = match self.attempt(|c| c.is_afternoon(short)) {
+            Some(afternoon) if (1..=12).contains(&h) => h % 12 + if afternoon { 12 } else { 0 },
+            _ => h,
+        };
         Some(h * HOUR + m * MINUTE + s.min(59) * SECOND + ms.unwrap_or(0))
+    }
+
+    /// Reads `AM` or `PM`. In a log, lowercase ones must follow the time without a space, because
+    /// `am` is also a word.
+    fn is_afternoon(&mut self, typed: bool) -> Option<bool> {
+        let spaced = self.spaces().is_some();
+        let (half, rest) = self.rest.split_at_checked(2)?;
+        let afternoon = match half {
+            b"AM" => false,
+            b"PM" => true,
+            b"am" if typed || !spaced => false,
+            b"pm" if typed || !spaced => true,
+            _ => return None,
+        };
+        self.rest = rest;
+        ends_word(rest).then_some(afternoon)
     }
 
     /// `Z`, `+02:00`, `+0200`, ` +0200`, `+02` or ` UTC`. Other zone names are not unique, so
@@ -561,6 +582,34 @@ mod tests {
             (r#"{"asctime":"2026-12-04 14:02:11,007"}"#, 7, None),
         ] {
             assert_eq!(found(line), (WALL + ms, offset, Detail::Full), "{line}");
+        }
+    }
+
+    #[test]
+    fn am_and_pm() {
+        let hour = |line: &str| found(line).0.rem_euclid(DAY) / HOUR;
+        for (line, expected) in [
+            ("2026-12-04 2:02:11 PM INFO up", 14),
+            ("2026-12-04 02:02:11.123 PM up", 14),
+            ("2026-12-04 2:02:11 AM up", 2),
+            ("2026-12-04 12:02:11 AM up", 0),
+            ("2026-12-04 12:02:11 PM up", 12),
+            ("2026-12-04 2:02:11pm up", 14),
+            ("[2:02:11 PM] up", 14),
+            // Words, and a clock that has 24 hours.
+            ("2026-12-04 02:02:11 pm up", 2),
+            ("2026-12-04 02:02:11 PMC up", 2),
+            ("2026-12-04 14:02:11 PM up", 14),
+        ] {
+            assert_eq!(hour(line), expected, "{line}");
+        }
+        for typed in [
+            "2026-12-04 2:02 PM",
+            "2026-12-04 2:02 pm",
+            "2026-12-04 2:02pm",
+        ] {
+            let stamp = parse_typed(typed).unwrap();
+            assert_eq!(stamp.wall, WALL - 11 * SECOND, "{typed}");
         }
     }
 
