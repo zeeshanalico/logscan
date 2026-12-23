@@ -12,6 +12,11 @@ use logscan_core::{
 
 mod generate;
 
+// The static Linux downloads use musl, whose own allocator is very slow when many threads allocate.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser)]
 #[command(
     name = "logscan",
