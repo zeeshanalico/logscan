@@ -19,7 +19,7 @@ logscan has four commands: `summarize` groups a log into patterns, `diff` compar
 | `--json` | off | Print JSON for scripts and other tools |
 | `--times` | off | Show when each pattern was first and last written, and its lines over time. See [an example](what-changed-since-a-deploy.md#see-when-each-pattern-was-written) |
 | `--stats` | off | Also print the time taken, to stderr |
-| `--sequential` | off | Use one CPU core. Only useful for comparing speed, and not available with `--times` |
+| `--sequential` | off | Use one CPU core and load the whole log into memory. Only useful for comparing speed, and not available with `--times` |
 
 ## logscan diff
 

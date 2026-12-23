@@ -121,6 +121,8 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
 3. **Parallelism**: Drain is sequential by nature. `parse_parallel` runs an independent Drain on
    each 50k-line chunk with **rayon**, then merges the chunk templates (with their counts) through
    one final Drain. A test checks that the parallel and sequential results match.
+   Only a few chunks are in memory at a time ([`blocks.rs`](logscan-core/src/blocks.rs)), so the log
+   can be larger than memory.
 4. **Token budget** ([`summary.rs`](logscan-core/src/summary.rs)): up to half the budget goes to
    the most frequent patterns, the rest to patterns that look like errors and then to other rare
    ones, with an example line. A line that looks like an error but is common can be left out, and so
@@ -171,6 +173,11 @@ level and message, whatever the spacing or field order:
   a time without a zone means the log's own clock, so a command gives the same result on every machine.
 - **UTF-16** is recognized by its byte order mark, because Windows PowerShell 5.1 writes it for `>`.
 
+- **The log is read more than once** instead of being kept in memory: first a sample of its lines to find
+  the header they share, then the lines themselves. `diff` and `--times` also need to know when the log
+  starts and ends before they can count. Piped input over 64 MB goes to a temporary file, so that it
+  gives the same result as a file.
+
 ## Benchmarks
 
 | Input | Sequential | Parallel | Speedup |
@@ -179,7 +186,8 @@ level and message, whatever the spacing or field order:
 
 logscan 0.1.1, median of 40 runs per mode, alternating between the two. Individual runs ranged from 828 to 1,570 ms
 sequential and from 300 to 458 ms parallel. Times cover parsing only, not reading the file or
-printing the summary.
+printing the summary. Since 0.2.0, `--stats` also includes reading the file, because lines are grouped while
+the rest is still being read.
 
 **Machine:** cloud VM with 4 vCPUs (Intel Xeon @ 2.10GHz) and 15 GiB RAM, Ubuntu 24.04, Rust 1.97.0.
 
@@ -199,7 +207,7 @@ There is also a criterion benchmark on a different 500k-line input: `cargo bench
 - [x] `logscan-mcp`: MCP server (`rmcp`) exposing `summarize` / `show` as tools for AI agents
 - [x] `diff --since <time>`: patterns that are new or spiking after a deploy
 - [x] Timestamp parsing and per-pattern rate over time
-- [ ] Memory-mapped input and streaming for multi-GB files
+- [x] Streaming for multi-GB files
 - [x] Auto-detect JSON logs and group by level and message
 - [x] GitHub Actions CI: fmt, clippy, test
 

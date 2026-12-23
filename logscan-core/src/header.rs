@@ -28,9 +28,8 @@ use crate::drain::WILDCARD;
 use crate::fnv::Fnv;
 use crate::json::tokenize_json;
 use crate::mask::tokenize;
+use crate::sample::Sample;
 
-/// Lines looked at to find the header.
-const SAMPLE_LINES: usize = 10_000;
 /// A header must be followed by lines of at least this many different lengths.
 const MIN_LENGTHS: usize = 3;
 /// Share of lines that must look alike for a column to be a level or a bracketed field.
@@ -101,8 +100,14 @@ pub(crate) struct Header {
 
 impl Header {
     /// Find the header of a log. `depth` is `Config::prefix_depth`.
-    pub fn detect(lines: &[&str], depth: usize) -> Self {
-        let sample = sample(lines);
+    pub fn detect(sample: &Sample, depth: usize) -> Self {
+        // JSON lines are left out, because they are already reduced to their level and message.
+        let sample: Vec<Tokens> = sample
+            .lines()
+            .filter(|line| tokenize_json(line).is_none())
+            .map(tokenize)
+            .filter(|tokens| !tokens.is_empty())
+            .collect();
         let mut header = Header {
             columns: columns(&sample),
             variable: HashSet::new(),
@@ -169,24 +174,6 @@ impl Header {
         }
         h.finish()
     }
-}
-
-/// Tokens of up to `SAMPLE_LINES` text lines, spread over the whole log. JSON lines are left
-/// out, because they are already reduced to their level and message.
-fn sample<'a>(lines: &[&'a str]) -> Vec<Tokens<'a>> {
-    let step = lines.len().div_ceil(SAMPLE_LINES).max(1);
-    lines
-        .chunks(step)
-        .enumerate()
-        .filter_map(|(i, chunk)| {
-            // A fixed offset could hit the same line of a repeating sequence every time.
-            let mut h = Fnv::new();
-            h.write(&(i as u64).to_le_bytes());
-            let line = chunk[(h.finish() % chunk.len() as u64) as usize];
-            let tokens = tokenize(line);
-            (!tokens.is_empty() && tokenize_json(line).is_none()).then_some(tokens)
-        })
-        .collect()
 }
 
 fn is_level(token: &str) -> bool {
@@ -289,8 +276,7 @@ mod tests {
     use super::*;
 
     fn header(text: &str) -> String {
-        let lines: Vec<&str> = text.lines().collect();
-        Header::detect(&lines, 2)
+        Header::detect(&Sample::of(text), 2)
             .columns
             .iter()
             .map(|c| match c {

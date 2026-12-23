@@ -123,6 +123,18 @@ It also waits for the input to end, so it can't follow a live log such as `tail 
 
 ## How big a file can it handle?
 
-logscan reads the whole file into memory, so the file has to fit in your free RAM. On a cloud machine with 4 virtual CPUs, grouping the million-line log above took less than half a second. Add `--stats` to see the time for yours. For a file that doesn't fit, summarize part of it with `tail` or `split`.
+The file can be much larger than your RAM, because logscan keeps only a small part of it in memory at a time. On a cloud machine with 4 virtual CPUs:
+
+| Log | Command | Time | Memory |
+|---|---|---|---|
+| 1 million lines, 65 MB | `summarize` | 0.4 seconds | 0.1 GB |
+| 160 million lines, 10.8 GB | `summarize` | 54 seconds | 0.4 GB |
+| 160 million lines, 10.8 GB | `diff` | 67 seconds | 0.4 GB |
+
+Memory use grows with the number of CPU cores and of different patterns, and with very long lines. Add `--stats` to see the time for your log.
+
+logscan reads the file twice, and three times for `diff` and `--times`, so a slow disk makes a difference. The times above are for a file that was read shortly before, so that part of it was still in the system's cache. The first `summarize` of the 10.8 GB log took 99 seconds. Lines that are added to the log in the meantime are left out. Piped input can't be read twice, so logscan writes it to a temporary file if it is larger than 64 MB, and deletes the file when it is done. Set `TMPDIR` (`TMP` on Windows) if your usual temporary folder is too small for it.
+
+Versions before 0.2.0 load the whole file, so it has to fit in your free RAM.
 
 Next: [find errors in a real log](find-errors-in-a-log.md).

@@ -142,3 +142,67 @@ fn times_need_timestamps() {
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("no timestamps found"), "{error}");
 }
+
+/// Piped input can't be read twice, but every command has to.
+#[test]
+fn piped_input_gives_the_same_result_as_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = String::new();
+    for i in 0..60_000 {
+        let time = format!(
+            "2026-12-04 {:02}:{:02}:{:02}",
+            i / 3600,
+            i / 60 % 60,
+            i % 60
+        );
+        log.push_str(&match i {
+            50_123 => format!("{time} FATAL worker panic\n"),
+            _ if i % 7 == 0 => format!("{time} INFO job {i} done\n"),
+            _ => format!("{time} INFO GET /users/{i} 200\n"),
+        });
+    }
+    fs::write(dir.path().join("app.log"), log).unwrap();
+    let run = |args: &[&str], file: &str| {
+        let mut command = logscan();
+        command.current_dir(&dir).args(args).arg(file);
+        if file == "-" {
+            command.stdin(fs::File::open(dir.path().join("app.log")).unwrap());
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{args:?} {file}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for args in [
+        &["summarize", "--json"][..],
+        &["summarize", "--json", "--times"],
+        &["summarize", "--json", "--sequential"],
+        &["diff", "--json", "--since", "13:00"],
+    ] {
+        let from_file = run(args, "app.log");
+        assert!(from_file.contains("FATAL worker panic"), "{from_file}");
+        assert_eq!(run(args, "-"), from_file, "{args:?}");
+    }
+}
+
+/// `logscan summarize <(zcat app.log.gz)` passes the path of a pipe.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_read_like_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pipe");
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    let child = logscan()
+        .arg("summarize")
+        .arg(&pipe)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    fs::write(&pipe, "INFO started\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.starts_with("1 lines -> 1 patterns"), "{stdout}");
+}

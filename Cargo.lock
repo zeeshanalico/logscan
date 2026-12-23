@@ -614,6 +614,7 @@ name = "logscan-core"
 version = "0.1.2"
 dependencies = [
  "criterion",
+ "memchr",
  "rayon",
  "serde",
  "serde_json",

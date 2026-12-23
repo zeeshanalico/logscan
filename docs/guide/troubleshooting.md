@@ -89,11 +89,25 @@ Versions before 0.1.2 print this crash message when the program they are piped i
 
 ## It uses too much memory or gets killed
 
-logscan loads the whole file. Summarize part of it instead:
+Versions before 0.2.0 load the whole file, so [update](install.md#update-or-remove-it) first. Newer versions do that only with `--sequential`.
+
+If it still happens, the log probably has extremely long lines or a very large number of different patterns. Summarize part of it instead:
 
 ```bash
 tail -n 2000000 huge.log | logscan summarize -
 ```
+
+## `large piped input is kept in a temporary file, which could not be written`
+
+logscan has to read a log more than once, so it writes piped input over 64 MB to a temporary file. The folder in the message is full or can't be written to. Save the log to a file and give logscan its path, or choose another folder:
+
+```bash
+zcat huge.log.gz | TMPDIR=/path/with/space logscan summarize -
+```
+
+## `the log changed while it was being read`
+
+The log became shorter while logscan was reading it, which log rotation can do. Run the command again, or work on a copy.
 
 ## It hangs with `-`
 
