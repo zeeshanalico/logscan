@@ -23,8 +23,9 @@ Error: no pattern with id 31bf8e40; run `logscan summarize` to list ids
 
 This id came from `summarize --similarity 0.7`, and `show` was run without it. Use the same `--similarity` in both commands.
 
-It also happens in two other cases:
+It also happens in these cases:
 
+- **The files are not the same.** Give `show` all the files or folders that you gave `summarize`.
 - **The log has grown since the summary.** New lines can change a pattern and its id. Copy the log first and work on the copy.
 - **The id came from an older version of logscan.** Run `summarize` again.
 
@@ -104,8 +105,14 @@ tail -n 2000000 huge.log | logscan summarize -
 logscan has to read a log more than once, so it writes piped input over 64 MB to a temporary file. The folder in the message is full or can't be written to. Save the log to a file and give logscan its path, or choose another folder:
 
 ```bash
-zcat huge.log.gz | TMPDIR=/path/with/space logscan summarize -
+journalctl | TMPDIR=/path/with/space logscan summarize -
 ```
+
+A `.gz` file doesn't need a pipe or space on disk. Since version 0.3.0, `logscan summarize huge.log.gz` reads it directly.
+
+## `no log files in this folder`
+
+The folder has only empty or hidden files, or files that logscan can't read. The message names those and says why. It reads plain text and gzip, so unpack `.zip`, `.xz`, `.zst`, `.bz2` and `.tar` files first.
 
 ## `the log changed while it was being read`
 

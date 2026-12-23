@@ -190,14 +190,16 @@ pub(crate) struct Formats {
 impl Formats {
     pub fn detect(samples: &[Sample], depth: usize) -> Self {
         let lines: Vec<Vec<Tokens>> = samples.iter().map(text_lines).collect();
-        // A long log shows its header better than a short one.
+        let mut own: Vec<Vec<Column>> = lines.iter().map(|lines| columns(lines)).collect();
+        // A log whose messages all look alike shows little or nothing of its header, so start
+        // with those that show the most.
         let mut order: Vec<usize> = (0..samples.len()).collect();
-        order.sort_by_key(|&file| Reverse(lines[file].len()));
+        order.sort_by_key(|&file| Reverse((own[file].len(), lines[file].len())));
 
         let mut formats: Vec<(Vec<Column>, Vec<Tokens>)> = Vec::new();
         let mut of_file = vec![0; samples.len()];
         for file in order {
-            let own = columns(&lines[file]);
+            let own = std::mem::take(&mut own[file]);
             let same = formats.iter().enumerate().find_map(|(i, (columns, _))| {
                 let columns = if own.len() < columns.len() && fits(columns, &lines[file]) {
                     columns.clone()
@@ -437,6 +439,17 @@ mod tests {
         let formats = Formats::detect(&samples, 2);
         assert_eq!(formats.of_file[0], formats.of_file[1]);
         assert_ne!(formats.of_file[2], formats.of_file[1]);
+    }
+
+    /// The first file has only two kinds of messages, so no header that can be told from them.
+    #[test]
+    fn a_long_file_of_similar_lines_uses_the_header_of_another() {
+        let similar = "06:55:46 INFO api: GET /users 200\n06:55:46 INFO api: up\n".repeat(50);
+        let varied = "06:55:46 INFO api: GET /users 200\n06:55:46 INFO api: up\n\
+                      06:55:46 INFO api: cache warmed up fully now\n";
+        let formats = Formats::detect(&[similar.as_str(), varied].map(Sample::of), 2);
+        assert_eq!(formats.of_file, [0, 0]);
+        assert_eq!(formats.headers[0].columns.len(), 3);
     }
 
     #[test]

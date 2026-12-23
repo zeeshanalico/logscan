@@ -387,3 +387,166 @@ fn only_rewind(to: SeekFrom) -> io::Result<()> {
     }
     Err(io::ErrorKind::Unsupported.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+
+    fn gzip(text: &str) -> Vec<u8> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(text.as_bytes()).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn read(input: &mut impl Read) -> String {
+        let mut bytes = Vec::new();
+        input.read_to_end(&mut bytes).unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The names of the files relative to `folder`, and their text.
+    fn contents(mut logs: Logs, folder: &Path) -> Vec<(String, String)> {
+        let folder = folder.display().to_string();
+        let files = logs.files.iter_mut().map(|file| {
+            let name = file.name.strip_prefix(&folder).unwrap()[1..].replace('\\', "/");
+            (name, read(&mut file.input))
+        });
+        files.collect()
+    }
+
+    #[test]
+    fn a_folder_is_searched_for_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        write("web.log", b"web");
+        write("app.log.1", &gzip("packed, whatever the name"));
+        write("api/api.log", b"api");
+        write("utf16.log", b"\xff\xfea\0\n\0");
+        write("empty.log", b"");
+        write(".hidden/x.log", b"x");
+        write(".x.log", b"x");
+        write("data.db", b"a\0b");
+        write("old.log.xz", b"\xfd7zXZ\0...");
+        let mut tar = vec![b'x'; 600];
+        tar[257..262].copy_from_slice(b"ustar");
+        write("logs.tar", &tar);
+
+        let mut logs = Logs::default();
+        logs.add_path(dir.path()).unwrap();
+        // They are in there already.
+        logs.add_path(dir.path().join("api")).unwrap();
+        logs.add_path(dir.path().join("web.log")).unwrap();
+        assert!(logs.are_named());
+
+        let notes = logs.notes().join("\n");
+        for (reason, name) in [
+            ("a tar archive", "logs.tar"),
+            ("compressed with xz", "old.log.xz"),
+            ("not text", "data.db"),
+        ] {
+            let path = dir.path().join(name);
+            let note = format!("Left out ({reason}): {}", path.display());
+            assert!(notes.contains(&note), "{note:?} not in\n{notes}");
+        }
+        let contents = contents(logs, dir.path());
+        assert_eq!(contents[1].1, "packed, whatever the name");
+        let names: Vec<&str> = contents.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["api/api.log", "app.log.1", "utf16.log", "web.log"]);
+    }
+
+    #[test]
+    fn paths_that_are_not_logs_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = |path: &Path| Logs::default().add_path(path).unwrap_err().to_string();
+        assert_eq!(error(dir.path()), "no log files in this folder");
+
+        let path = dir.path().join("app.log.zst");
+        fs::write(&path, b"\x28\xb5\x2f\xfd...").unwrap();
+        assert!(error(&path).starts_with("this is compressed with zstd"));
+        let error = error(dir.path());
+        assert!(error.starts_with("no log files in this folder. Left out (compressed with zstd)"));
+    }
+
+    /// Links to files are followed, and links to folders could go in circles.
+    #[cfg(unix)]
+    #[test]
+    fn links_are_read_once() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        fs::write(outside.path(), "outside").unwrap();
+        fs::write(dir.path().join("a.log"), "a").unwrap();
+        symlink(dir.path(), dir.path().join("circle")).unwrap();
+        symlink(dir.path().join("a.log"), dir.path().join("b.log")).unwrap();
+        symlink(outside.path(), dir.path().join("c.log")).unwrap();
+        symlink("/nowhere", dir.path().join("d.log")).unwrap();
+
+        let mut logs = Logs::default();
+        logs.add_path(dir.path()).unwrap();
+        let contents = contents(logs, dir.path());
+        let expected = [("a.log", "a"), ("c.log", "outside")];
+        assert_eq!(contents, expected.map(|(a, b)| (a.into(), b.into())));
+    }
+
+    #[test]
+    fn gzip_with_several_parts_is_read_in_every_pass() {
+        let bytes = [gzip("one\n"), gzip("two\n")].concat();
+        let mut logs = Logs::default();
+        logs.add_reader("stdin", Cursor::new(bytes)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(read(&mut logs.files[0].input), "one\ntwo\n");
+            logs.files[0].input.rewind().unwrap();
+        }
+        assert!(logs.notes().is_empty());
+        assert!(!logs.are_named());
+    }
+
+    #[test]
+    fn damaged_gzip_is_read_up_to_the_damage_in_every_pass() {
+        let text: String = (0..50_000).map(|i| format!("line {i}\n")).collect();
+        let mut bytes = gzip(&text);
+        bytes.truncate(bytes.len() / 2);
+        let mut logs = Logs::default();
+        logs.add_reader("a.gz", Cursor::new(bytes)).unwrap();
+        let first = read(&mut logs.files[0].input);
+        assert!(first.len() > 10_000 && text.starts_with(&first));
+        logs.files[0].input.rewind().unwrap();
+        assert!(read(&mut logs.files[0].input) == first);
+        assert_eq!(
+            logs.notes(),
+            ["Read only up to where the gzip data is damaged or cut off: a.gz"]
+        );
+    }
+
+    #[test]
+    fn files_that_are_closed_between_passes_are_opened_again() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), "text").unwrap();
+        for keep_open in [true, false] {
+            let mut file = DiskFile {
+                path: file.path().into(),
+                file: Some(File::open(file.path()).unwrap()),
+                keep_open,
+            };
+            for _ in 0..2 {
+                assert_eq!(read(&mut file), "text");
+                file.rewind().unwrap();
+                assert_eq!(file.file.is_some(), keep_open);
+            }
+        }
+    }
+
+    #[test]
+    fn long_lists_are_cut() {
+        assert_eq!(list(&["a", "b", "c"]), "a, b, c");
+        assert_eq!(list(&["a", "b", "c", "d", "e"]), "a, b, c and 2 more");
+    }
+}

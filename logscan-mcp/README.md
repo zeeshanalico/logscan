@@ -20,14 +20,14 @@ Most other MCP clients take a JSON entry like this:
 
 | Tool | Arguments (default) |
 |---|---|
-| `summarize` | `file`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `times` (false) |
-| `diff` | `file`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false) |
-| `show` | `file`, `id`, `count` (5), `since` (none), `similarity` (0.5) |
+| `summarize` | `files`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `times` (false) |
+| `diff` | `files`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false) |
+| `show` | `files`, `id`, `count` (5), `since` (none), `similarity` (0.5) |
 
 The [setup guide](https://github.com/zeeshanalico/logscan/blob/main/docs/guide/claude-code-mcp.md) has more on connecting a client and helping the agent use the
 tools well.
 
-Prefer absolute file paths. The server only reads files, but it can read any file your user account
+`files` takes one or more log files, plain or gzip, or folders of them. Prefer absolute paths. The server only reads files, but it can read any file your user account
 can.
 
 MCP Registry name: `mcp-name: io.github.zeeshanalico/logscan-mcp`

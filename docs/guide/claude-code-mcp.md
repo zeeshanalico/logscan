@@ -42,7 +42,7 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `file` | required | Path of the log |
+| `files` | required | Paths of the logs, plain or gzip, or of [folders of logs](analyze-several-log-files.md) |
 | `max_tokens` | 3400 | Approximate size of the summary |
 | `similarity` | 0.5 | How alike lines must be to share a pattern, from 0.0 to 1.0 |
 | `json` | false | Return JSON, which is longer than `max_tokens` suggests |
@@ -52,7 +52,7 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `file` | required | Path of the log |
+| `files` | required | Paths of the logs, plain or gzip, or of [folders of logs](analyze-several-log-files.md) |
 | `since` | required | The time to compare before and after, on the log's own clock, such as `2026-12-04 15:10` |
 | `max_tokens` | 3400 | Approximate size of the result |
 | `similarity` | 0.5 | How alike lines must be to share a pattern |
@@ -62,13 +62,13 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `file` | required | Path of the log |
+| `files` | required | The same paths as for `summarize` or `diff` |
 | `id` | required | Pattern id from `summarize` or `diff` |
 | `count` | 5 | Number of lines |
 | `since` | none | Return only lines since this time |
 | `similarity` | 0.5 | Must match the value given to `summarize` or `diff` |
 
-`diff`, `times` and `show`'s `since` need version 0.2.0 or newer.
+`diff`, `times` and `show`'s `since` need version 0.2.0 or newer. Before 0.3.0, the argument is `file` and takes a single uncompressed file. Newer versions still accept that name.
 
 The agent sees the same text as the [command line](analyze-large-log-files.md) prints, and the ids work in both.
 
@@ -86,4 +86,4 @@ for the real lines. If something broke after a known time, use `diff`.
 
 The server only reads files and never changes them. It can read any file that your user account can. What it reads goes to the AI model you use, so don't point it at logs that you aren't allowed to share.
 
-It accepts regular files only, not a pipe or `-`. Relative paths start from the folder where your client started the server, so full paths are safer.
+It accepts files and folders only, not a pipe or `-`. Relative paths start from the folder where your client started the server, so full paths are safer.

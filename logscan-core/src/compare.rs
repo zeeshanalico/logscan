@@ -113,14 +113,25 @@ pub fn compare<'a>(
     };
     // A period can be shorter than the log's clock can tell, but not zero.
     let millis = |from: i64, to: i64| (to - from).max(SECOND) as f64;
-    let length_ratio = millis(split.instant(), timeline.last.instant())
-        / millis(timeline.first.instant(), split.instant());
+    // A pattern can only appear while its files were written. One may go back much further than
+    // another, because log rotation keeps more of it.
+    let length_ratio = |c: &Cluster| {
+        let files = || {
+            let files = c.places.counts.keys();
+            files.filter_map(|&file| timeline.files[file])
+        };
+        let first = files().map(|(first, _)| first.instant()).min();
+        let last = files().map(|(_, last)| last.instant()).max();
+        millis(split.instant(), last.unwrap_or_default())
+            / millis(first.unwrap_or_default(), split.instant())
+    };
 
     let mut new = Vec::new();
     let mut more_common = Vec::new();
     for c in &clusters {
         let [before, after] = counts(c);
         let is_new = before == 0;
+        let length_ratio = length_ratio(c);
         if after == 0 || !(is_new || is_more_common(before, after, length_ratio)) {
             continue;
         }
@@ -537,5 +548,55 @@ mod tests {
         );
         let missing = examples_since(Cursor::new(deploy_log()), "00000000", "12:00", &config);
         assert_eq!(missing.unwrap(), None);
+    }
+
+    #[test]
+    fn a_file_that_starts_later_does_not_make_its_patterns_more_common() {
+        let lines = |hours: std::ops::Range<usize>, name: &str| -> String {
+            hours
+                .flat_map(|hour| (0..60).map(move |minute| (hour, minute)))
+                .map(|(hour, minute)| format!("2026-12-04T{hour:02}:{minute:02}:00Z INFO {name}\n"))
+                .collect()
+        };
+        let mut logs = Logs::default();
+        for (name, text) in [
+            ("old", lines(0..20, "health check passed")),
+            ("new", lines(14..20, "queue is empty, waiting for jobs")),
+        ] {
+            logs.add_reader(name, Cursor::new(text.into_bytes()))
+                .unwrap();
+        }
+        let config = Config::default();
+        let c = compare(logs, "15:00", &config, &SummaryOptions::default()).unwrap();
+        assert_eq!(c.total_patterns, 2);
+        assert!(c.more_common.is_empty(), "{:?}", c.more_common);
+    }
+
+    #[test]
+    fn several_files_are_compared_together() {
+        let api: String = (0..60)
+            .map(|i| format!("2026-12-04T15:{i:02}:00Z INFO job done\n"))
+            .collect();
+        let mut logs = Logs::default();
+        for (name, text) in [
+            ("api.log", api.as_str()),
+            ("web.log", "2026-12-04 15:50:00 ERROR page lost\n"),
+            ("notes.txt", "ERROR is not about a time\n"),
+        ] {
+            let input = Cursor::new(text.as_bytes().to_vec());
+            logs.add_reader(name, input).unwrap();
+        }
+        let config = Config::default();
+        let c = compare(logs, "15:30", &config, &SummaryOptions::default()).unwrap();
+        assert_eq!((c.before.lines, c.after.lines), (30, 31));
+        let text = render_comparison(&c);
+        for expected in [
+            "1 of 3 patterns are new or more common",
+            "Note: No times found, so not compared or shown with times: notes.txt\n",
+            "Note: No time zone stated, so taken as Z: web.log\n",
+            "first at 2026-12-04 15:50:00Z, line 1 of web.log  !! ",
+        ] {
+            assert!(text.contains(expected), "{expected:?} not in\n{text}");
+        }
     }
 }

@@ -326,6 +326,8 @@ pub(crate) struct Timeline {
     offsets: Vec<OffsetRun>,
     pub first: Moment,
     pub last: Moment,
+    /// The same for each file, if it has times.
+    pub files: Vec<Option<(Moment, Moment)>>,
     /// How much of the date is known.
     detail: Detail,
     /// What the user should know about how the times of the files were read.
@@ -345,7 +347,7 @@ impl Timeline {
         let mut clocks: Vec<Vec<Clock>> = vec![Vec::new(); finders.len()];
         let mut starts = vec![None; finders.len()];
         let mut offsets: Vec<OffsetRun> = Vec::new();
-        let mut span: Option<(Moment, Moment)> = None;
+        let mut spans: Vec<Option<(Moment, Moment)>> = vec![None; finders.len()];
         blocks.each(
             |block| -> (usize, Vec<Stamp>) {
                 let file = block.file;
@@ -364,7 +366,7 @@ impl Timeline {
                 for stamp in stamps {
                     let moment = clock.advance(stamp);
                     starts[file].get_or_insert(moment);
-                    let (first, last) = span.get_or_insert((moment, moment));
+                    let (first, last) = spans[file].get_or_insert((moment, moment));
                     if moment.instant() < first.instant() {
                         *first = moment;
                     }
@@ -385,7 +387,10 @@ impl Timeline {
         )?;
 
         // The samples had timestamps, so the logs have some too.
-        let (first, last) = span.ok_or_else(changed)?;
+        let all = || spans.iter().flatten();
+        let first = all().map(|(first, _)| *first).min_by_key(|m| m.instant());
+        let last = all().map(|(_, last)| *last).max_by_key(|m| m.instant());
+        let (first, last) = first.zip(last).ok_or_else(changed)?;
         for (clocks, start) in clocks.iter_mut().zip(starts) {
             if !clocks.is_empty() && start.is_none() {
                 return Err(changed().into());
@@ -399,6 +404,7 @@ impl Timeline {
             offsets,
             first,
             last,
+            files: spans,
             detail,
             notes,
         })
@@ -677,6 +683,7 @@ impl Tally {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::Logs;
     use std::io::Cursor;
 
     fn try_read(text: &str, block_lines: usize) -> Result<Timeline, LogError> {
@@ -830,5 +837,86 @@ mod tests {
             assert_eq!(slots.of(timeline.first), 0);
             assert_eq!(slots.of(timeline.last), slots.len() - 1);
         }
+    }
+
+    /// The order of the files and the timeline of logs that are read together.
+    fn read_files(files: &[(&str, &str)]) -> (Vec<String>, Result<Timeline, LogError>) {
+        let mut logs = Logs::default();
+        for (name, text) in files {
+            let input = Cursor::new(text.as_bytes().to_vec());
+            logs.add_reader(*name, input).unwrap();
+        }
+        let mut blocks = Blocks::new(logs, 2);
+        let samples = read_samples(&mut blocks).unwrap();
+        let names = names(&blocks).into_iter().map(String::from).collect();
+        (names, Timeline::read(&mut blocks, &samples))
+    }
+
+    fn span(timeline: &Timeline) -> (String, String) {
+        (
+            timeline.format(timeline.first),
+            timeline.format(timeline.last),
+        )
+    }
+
+    #[test]
+    fn rotated_logs_are_read_oldest_first() {
+        let (names, timeline) = read_files(&[
+            ("app.log", "Jan  1 00:10:00 c\nJan  1 00:20:00 d\n"),
+            ("notes", "no time\n"),
+            ("app.log.1", "Dec 31 23:40:00 a\nJan  1 00:01:00 b\n"),
+        ]);
+        assert_eq!(names, ["app.log.1", "app.log", "notes"]);
+        let timeline = timeline.unwrap();
+        let expected = ("12-31 23:40:00".into(), "01-01 00:20:00".into());
+        assert_eq!(span(&timeline), expected);
+        assert!(timeline.clock(2, 0).is_none());
+        assert_eq!(
+            timeline.notes,
+            ["No times found, so not compared or shown with times: notes"]
+        );
+    }
+
+    #[test]
+    fn files_with_different_zones_are_shown_in_utc() {
+        let (_, timeline) = read_files(&[
+            ("a", "2026-12-04 14:00:00+02:00 x\n"),
+            ("b", "2026-12-04T11:00:00Z x\n"),
+            ("c", "2026-12-04 15:00:00 x\n"),
+        ]);
+        let timeline = timeline.unwrap();
+        // The zone of c is taken from a file that states one.
+        let expected = ("2026-12-04 11:00:00Z".into(), "2026-12-04 15:00:00Z".into());
+        assert_eq!(span(&timeline), expected);
+        assert_eq!(
+            timeline.notes,
+            [
+                "No time zone stated, so taken as Z: c",
+                "The files use several time zones, so all times are in UTC",
+            ]
+        );
+        let found = timeline.locate("11:30").unwrap();
+        assert_eq!(timeline.format(found), "2026-12-04 11:30:00Z");
+    }
+
+    #[test]
+    fn missing_dates_come_from_other_files_or_the_file_is_left_out() {
+        let (names, timeline) = read_files(&[
+            ("time", "14:00:00 x\n"),
+            ("syslog", "Dec  4 14:00:00 x\n"),
+            ("app", "2026-12-03 14:00:00 x\n"),
+        ]);
+        assert_eq!(names, ["app", "syslog", "time"]);
+        let timeline = timeline.unwrap();
+        let expected = ("2026-12-03 14:00:00".into(), "2026-12-04 14:00:00".into());
+        assert_eq!(span(&timeline), expected);
+        assert_eq!(
+            timeline.notes,
+            ["The times have no date, so not compared or shown with times: time"]
+        );
+
+        let (_, timeline) = read_files(&[("a", "x\n"), ("b", "y\n")]);
+        let error = timeline.err().unwrap().to_string();
+        assert!(error.starts_with("no timestamps found in these logs."));
     }
 }

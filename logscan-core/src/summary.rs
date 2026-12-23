@@ -1134,4 +1134,125 @@ mod tests {
             ("12:00:01", 2)
         );
     }
+
+    fn logs(files: &[(&str, String)]) -> Logs<'static> {
+        let mut logs = Logs::default();
+        for (name, text) in files {
+            logs.add_reader(*name, Cursor::new(text.clone().into_bytes()))
+                .unwrap();
+        }
+        logs
+    }
+
+    #[test]
+    fn a_log_in_several_files_has_the_same_patterns_as_in_one() {
+        let text = log_with_times();
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        // Out of order, and the last line has no line break.
+        let parts = [&lines[500..], &lines[..200], &lines[200..500]].map(|part| part.concat());
+        let [c, a, b] = parts;
+        let parts = [
+            ("logs/3.log", c.trim_end().to_string()),
+            ("logs/1.log", a),
+            ("logs/2.log", b),
+        ];
+        let (config, opts) = (Config::default(), SummaryOptions::default());
+        let describe = |s: &Summary| {
+            let patterns = s.frequent.iter().chain(&s.rare);
+            let mut all: Vec<_> = patterns
+                .map(|p| {
+                    let counts = p.times.as_ref().map(|t| t.counts.clone());
+                    (p.id.clone(), p.count, p.example.clone(), counts)
+                })
+                .collect();
+            all.sort();
+            all
+        };
+
+        let whole = summarize_logs(Cursor::new(&text), &config, &opts).unwrap();
+        assert!(whole.files.is_none());
+        let split = summarize_logs(logs(&parts), &config, &opts).unwrap();
+        assert_eq!(describe(&split), describe(&whole));
+        let whole = summarize_with_times(Cursor::new(&text), &config, &opts).unwrap();
+        let split = summarize_with_times(logs(&parts), &config, &opts).unwrap();
+        assert_eq!(describe(&split), describe(&whole));
+
+        let files = split.files.as_ref().unwrap();
+        let list: Vec<(&str, u64)> = (files.list.iter())
+            .map(|f| (f.path.as_str(), f.lines))
+            .collect();
+        let last = split.total_lines - 500;
+        assert_eq!(
+            list,
+            [
+                ("logs/1.log", 200),
+                ("logs/2.log", 300),
+                ("logs/3.log", last)
+            ]
+        );
+    }
+
+    #[test]
+    fn patterns_say_which_files_they_are_in() {
+        let job = |name: &str, n: usize| -> String {
+            (0..n)
+                .map(|i| format!("2026-12-04 08:00:{:02} INFO {name} job {i} done\n", i % 60))
+                .collect()
+        };
+        let json = r#"{"level":"error","msg":"disk full"}"#;
+        let files = [
+            ("logs/api.log", job("api", 2_000) + json),
+            (
+                "logs/old/web.log",
+                "2026-12-03 08:00:00 FATAL worker panic\n".to_string() + json,
+            ),
+        ];
+        let config = Config::default();
+        let s = summarize_logs(logs(&files), &config, &SummaryOptions::default()).unwrap();
+        let text = render_text(&s);
+        for expected in [
+            "2,003 lines in 2 files -> 3 patterns",
+            "\nFiles in logs/:\n            2 lines  old/web.log\n        2,001 lines  api.log\n",
+            "%  in api.log  <HEX>",
+            "first at line 1 of old/web.log  !! 2026-12-03 08:00:00 FATAL worker panic\n",
+            // The files have different headers, but JSON lines don't have one.
+            "2x  first at line 2 of old/web.log, in 2 files  !! error disk full\n",
+        ] {
+            assert!(text.contains(expected), "{expected:?} not in\n{text}");
+        }
+
+        let disk_full = s.rare.iter().find(|p| p.count == 2).unwrap();
+        let shown = examples(logs(&files), &disk_full.id, &config).unwrap();
+        assert_eq!(
+            shown.unwrap(),
+            format!(
+                "[{}] 2x  error disk full\nfirst seen at line 2 of logs/old/web.log\n\
+                 in 2 files: logs/old/web.log 1x, logs/api.log 1x\n\n\
+                 logs/old/web.log:\n  {json}\nlogs/api.log:\n  {json}\n",
+                disk_full.id
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_list_of_files_stays_small() {
+        let files: Vec<(String, String)> = (0..300)
+            .map(|i| (format!("logs/{i}.log"), "INFO up\n".repeat(i + 1)))
+            .collect();
+        let files: Vec<(&str, String)> = (files.iter())
+            .map(|(name, text)| (name.as_str(), text.clone()))
+            .collect();
+        let opts = SummaryOptions {
+            max_tokens: 600,
+            ..Default::default()
+        };
+        let s = summarize_logs(logs(&files), &Config::default(), &opts).unwrap();
+        let list = &s.files.as_ref().unwrap().list;
+        assert!((2..10).contains(&list.len()));
+        assert_eq!(list.last().unwrap().path, "logs/299.log"); // it has the most lines
+        assert!(s.estimated_tokens <= 600);
+        let text = render_text(&s);
+        let others = format!("lines  in {} other files\n", 300 - list.len());
+        assert!(text.contains(&others), "{text}");
+    }
 }

@@ -21,5 +21,6 @@ println!("{}", render_text(&summary));
 ```
 
 `parse_reader` does the same for a file of any size, without loading it into memory.
+`summarize_logs` summarizes several files or folders together, including gzip files.
 
 More in the [logscan repository](https://github.com/zeeshanalico/logscan). License: MIT.

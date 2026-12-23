@@ -108,7 +108,6 @@ Use `-` as the file name to read from another command:
 journalctl -u nginx --since today | logscan summarize -
 docker logs my-app 2>&1 | logscan summarize -
 kubectl logs deploy/my-app | logscan summarize -
-zcat app.log.gz | logscan summarize -
 tail -n 100000 app.log | logscan summarize -
 ```
 
@@ -119,7 +118,14 @@ docker logs my-app > my-app.log 2>&1
 logscan summarize my-app.log
 ```
 
-It also waits for the input to end, so it can't follow a live log such as `tail -f`.
+A `.gz` file doesn't need a pipe. Since version 0.3.0, logscan reads it directly, and [several files or a whole folder](analyze-several-log-files.md) too:
+
+```bash
+logscan summarize app.log.gz
+logscan summarize /var/log/nginx
+```
+
+It also waits for piped input to end, so it can't follow a live log such as `tail -f`.
 
 ## How big a file can it handle?
 
@@ -137,4 +143,4 @@ logscan reads the file twice, and three times for `diff` and `--times`, so a slo
 
 Versions before 0.2.0 load the whole file, so it has to fit in your free RAM.
 
-Next: [find errors in a real log](find-errors-in-a-log.md).
+Next: [analyze several log files at once](analyze-several-log-files.md).
