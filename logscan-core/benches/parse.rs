@@ -6,12 +6,28 @@ use logscan_core::{parse, parse_parallel, Config};
 fn sample(lines: usize) -> String {
     let mut s = String::with_capacity(lines * 70);
     for i in 0..lines {
-        let ts = format!("2026-12-04T14:{:02}:{:02}.{:03}Z", (i / 60_000) % 60, (i / 1000) % 60, i % 1000);
+        let ts = format!(
+            "2026-12-04T14:{:02}:{:02}.{:03}Z",
+            (i / 60_000) % 60,
+            (i / 1000) % 60,
+            i % 1000
+        );
         let line = match i % 5 {
-            0 | 1 => format!("{ts} INFO  http GET /api/users/{} 200 {}ms\n", i * 7 % 10_007, i % 300),
-            2 => format!("{ts} DEBUG cache hit key=session:{:012x}\n", i * 2_654_435_761),
+            0 | 1 => format!(
+                "{ts} INFO  http GET /api/users/{} 200 {}ms\n",
+                i * 7 % 10_007,
+                i % 300
+            ),
+            2 => format!(
+                "{ts} DEBUG cache hit key=session:{:012x}\n",
+                i * 2_654_435_761
+            ),
             3 => format!("{ts} INFO  worker job {i} completed in {}ms\n", i % 3_000),
-            _ => format!("{ts} WARN  http GET /api/search 429 rate limited ip=10.0.{}.{}\n", i % 256, i % 200),
+            _ => format!(
+                "{ts} WARN  http GET /api/search 429 rate limited ip=10.0.{}.{}\n",
+                i % 256,
+                i % 200
+            ),
         };
         s.push_str(&line);
     }

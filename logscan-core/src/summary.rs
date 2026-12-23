@@ -16,8 +16,16 @@ use serde::Serialize;
 use crate::drain::Cluster;
 
 const ERROR_WORDS: &[&str] = &[
-    "error", "fatal", "panic", "exception", "fail", "timeout", "refused", "denied",
-    "critical", "abort",
+    "error",
+    "fatal",
+    "panic",
+    "exception",
+    "fail",
+    "timeout",
+    "refused",
+    "denied",
+    "critical",
+    "abort",
 ];
 
 #[derive(Debug, Clone)]
@@ -70,7 +78,13 @@ pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
     let mut rare_order: Vec<usize> = (0..n)
         .filter(|&i| patterns[i].percent < opts.rare_percent)
         .collect();
-    rare_order.sort_by_key(|&i| (!patterns[i].flagged, patterns[i].count, patterns[i].first_line));
+    rare_order.sort_by_key(|&i| {
+        (
+            !patterns[i].flagged,
+            patterns[i].count,
+            patterns[i].first_line,
+        )
+    });
 
     // The first pass must skip rare patterns, or they would be listed as frequent and
     // lose their example line.
@@ -87,9 +101,33 @@ pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
     let mut frequent_idx = Vec::new();
     let mut rare_idx = Vec::new();
 
-    fill(&common_order, &patterns, &mut used, &mut frequent_idx, &mut spent, budget / 2, false);
-    fill(&rare_order, &patterns, &mut used, &mut rare_idx, &mut spent, budget, true);
-    fill(&by_count, &patterns, &mut used, &mut frequent_idx, &mut spent, budget, false);
+    fill(
+        &common_order,
+        &patterns,
+        &mut used,
+        &mut frequent_idx,
+        &mut spent,
+        budget / 2,
+        false,
+    );
+    fill(
+        &rare_order,
+        &patterns,
+        &mut used,
+        &mut rare_idx,
+        &mut spent,
+        budget,
+        true,
+    );
+    fill(
+        &by_count,
+        &patterns,
+        &mut used,
+        &mut frequent_idx,
+        &mut spent,
+        budget,
+        false,
+    );
 
     let frequent: Vec<Pattern> = frequent_idx
         .iter()
@@ -174,7 +212,7 @@ fn group_digits(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -284,7 +322,11 @@ mod tests {
         assert_eq!(s.total_lines, 6_001);
         assert_eq!(s.rare.len(), 1);
         assert!(s.rare[0].flagged);
-        assert!(s.rare[0].example.as_deref().unwrap().contains("handler.rs:88"));
+        assert!(s.rare[0]
+            .example
+            .as_deref()
+            .unwrap()
+            .contains("handler.rs:88"));
         assert!(s.estimated_tokens <= 150);
     }
 

@@ -19,4 +19,6 @@ pub mod mask;
 pub mod summary;
 
 pub use drain::{parse, parse_parallel, Cluster, Config, Drain, WILDCARD};
-pub use summary::{normalize_id, render_examples, render_text, summarize, Pattern, Summary, SummaryOptions};
+pub use summary::{
+    normalize_id, render_examples, render_text, summarize, Pattern, Summary, SummaryOptions,
+};
