@@ -22,3 +22,8 @@ pub use drain::{parse, parse_parallel, Cluster, Config, Drain, WILDCARD};
 pub use summary::{
     normalize_id, render_examples, render_text, summarize, Pattern, Summary, SummaryOptions,
 };
+
+/// Compiles and runs the README example as a doc test.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

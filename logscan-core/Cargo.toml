@@ -4,6 +4,10 @@ description = "Log template mining (Drain) and token-budgeted summaries"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["log", "logs", "drain", "parser", "llm"]
+categories = ["parsing", "algorithms"]
 
 [dependencies]
 rayon = "1.10"
