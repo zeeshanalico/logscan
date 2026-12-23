@@ -122,6 +122,6 @@ It also waits for the input to end, so it can't follow a live log such as `tail 
 
 ## How big a file can it handle?
 
-logscan reads the whole file into memory, so the file has to fit in your free RAM. On a cloud machine with 4 virtual CPUs, grouping the million-line log above took about a quarter of a second. Add `--stats` to see the time for yours. For a file that doesn't fit, summarize part of it with `tail` or `split`.
+logscan reads the whole file into memory, so the file has to fit in your free RAM. On a cloud machine with 4 virtual CPUs, grouping the million-line log above took less than half a second. Add `--stats` to see the time for yours. For a file that doesn't fit, summarize part of it with `tail` or `split`.
 
 Next: [find errors in a real log](find-errors-in-a-log.md).

@@ -153,10 +153,10 @@ level and message, whatever the spacing or field order:
 
 | Input | Sequential | Parallel | Speedup |
 |---|---|---|---|
-| 1M lines, 64.7 MiB (synthetic) | 784 ms (82 MiB/s) | 268 ms (242 MiB/s) | 2.9x |
+| 1M lines, 64.7 MiB (synthetic) | 1,010 ms (64 MiB/s) | 372 ms (174 MiB/s) | 2.7x |
 
-Median of 40 runs per mode, alternating between the two. Individual runs ranged from 601 to 1,200 ms
-sequential and from 219 to 353 ms parallel. Times cover parsing only, not reading the file or
+logscan 0.1.1, median of 40 runs per mode, alternating between the two. Individual runs ranged from 828 to 1,570 ms
+sequential and from 300 to 458 ms parallel. Times cover parsing only, not reading the file or
 printing the summary.
 
 **Machine:** cloud VM with 4 vCPUs (Intel Xeon @ 2.10GHz) and 15 GiB RAM, Ubuntu 24.04, Rust 1.97.0.

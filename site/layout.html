@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{title}}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="{{description}}">
+<meta name="robots" content="{{robots}}">
+<link rel="canonical" href="{{canonical}}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="logscan">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="{{canonical}}">
+<meta property="og:image" content="{{base_url}}og.png">
+<meta property="og:image:alt" content="A million log lines drawn as nine patterns, with four rare errors marked in red">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="{{root}}favicon.svg" type="image/svg+xml">
+<link rel="preload" href="{{root}}fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{root}}style.css">
+{{structured}}
+</head>
+<body class="page-{{kind}}">
+<a class="skip" href="#content">Skip to content</a>
+<header>
+<a class="name" href="{{home}}">logscan</a>
+<nav aria-label="Main">{{nav}}<a href="{{repo}}">GitHub</a></nav>
+</header>
+<div id="content">
+{{body}}
+</div>
+<footer>
+<p>logscan is free and open source under the MIT license.</p>
+<p><a href="{{repo}}">Source code</a> <a href="{{repo}}/issues">Report a problem</a> <a href="https://crates.io/crates/logscan-cli">logscan-cli</a> <a href="https://crates.io/crates/logscan-mcp">logscan-mcp</a> <a href="https://crates.io/crates/logscan-core">logscan-core</a></p>
+</footer>
+<script>
+for (const pre of document.querySelectorAll("pre.copy, .doc pre:has(> .language-bash), .doc pre:has(> .language-json)")) {
+  const button = document.createElement("button");
+  button.textContent = "Copy";
+  const text = pre.textContent.trim();
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Select and copy";
+    }
+    setTimeout(() => (button.textContent = "Copy"), 1500);
+  });
+  const box = document.createElement("div");
+  box.className = "copybox";
+  pre.replaceWith(box);
+  box.append(pre, button);
+}
+</script>
+</body>
+</html>
