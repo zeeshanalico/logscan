@@ -3,12 +3,14 @@
 //! An AI agent can only read so much. Given all clusters, [`summarize`] picks what to
 //! show within `max_tokens`:
 //!
-//! 1. Up to half the budget goes to the **most frequent** patterns (what the system
+//! 1. Up to 40% of the budget goes to the **most frequent** patterns (what the system
 //!    normally does).
 //! 2. The rest goes to patterns that look like errors, **rare** ones first.
-//! 3. Then come the other rare patterns. Rare ones are printed with a raw example line, or as
+//! 3. Then come those with a word such as "cannot" or "lost" (see [`TROUBLE_WORDS`]). At least a
+//!    tenth of the budget is kept for them, because a log can have many errors that always occur.
+//! 4. Then come the other rare patterns. Rare ones are printed with a raw example line, or as
 //!    just that line if there is only one.
-//! 4. Any budget left over goes back to frequent patterns.
+//! 5. Any budget left over goes back to frequent patterns.
 //!
 //! A long header of times, hosts and other values that vary is mostly left out of the text, but
 //! not out of the JSON.
@@ -28,7 +30,7 @@ use std::ops::Range;
 use serde::Serialize;
 
 use crate::blocks::Blocks;
-use crate::drain::{parse_logs, parse_timed, Cluster, Config};
+use crate::drain::{is_value, parse_logs, parse_timed, Cluster, Config};
 use crate::files::Logs;
 use crate::json::is_json;
 use crate::places::{render_files, Files, Names, PatternFiles};
@@ -51,6 +53,99 @@ const ERROR_WORDS: &[&str] = &[
 
 /// Kept apart from other lines, but not flagged as an error.
 const WARNING_WORD: &str = "warn";
+
+/// Words that often say that something went wrong, but are also on many healthy lines. They only
+/// decide what goes into a summary first. Matched at the start of a word, in lowercase.
+const TROUBLE_WORDS: &[&str] = &[
+    // Refusals, as the C library and most programs word them.
+    "bad",
+    "can not",
+    "can't",
+    "cannot",
+    "could not",
+    "couldn't",
+    "did not",
+    "didn't",
+    "disallowed",
+    "forbidden",
+    "illegal",
+    "incompatible",
+    "incorrect",
+    "invalid",
+    "malformed",
+    "mismatch",
+    "missing",
+    "no route",
+    "no space",
+    "no such",
+    "not allowed",
+    "not available",
+    "not enough",
+    "not found",
+    "not permitted",
+    "not responding",
+    "not supported",
+    "rejected",
+    "unable",
+    "unauthorized",
+    "unavailable",
+    "unexpected",
+    "unreachable",
+    "unrecognized",
+    "unresolved",
+    "unsupported",
+    "wrong",
+    // Limits.
+    "exceed",
+    "exhausted",
+    "expired",
+    "insufficient",
+    "out of",
+    "overflow",
+    "overload",
+    "timed out",
+    "too many",
+    "too large",
+    "too long",
+    // Endings.
+    "broken",
+    "bug",
+    "conflict",
+    "core dump",
+    "corrupt",
+    "crash",
+    "deadlock",
+    "dead",
+    "died",
+    "disconnected",
+    "dropped",
+    "fault",
+    "hung",
+    "interrupted",
+    "kill",
+    "leak",
+    "lockup",
+    "lost",
+    "prematurely",
+    "problem",
+    "reset by",
+    "segfault",
+    "signal",
+    "stall",
+    "stuck",
+    "terminated",
+    "violat",
+    "warn",
+];
+
+/// Does the text contain one of `TROUBLE_WORDS`?
+fn looks_like_trouble(text: &str) -> bool {
+    let text = text.to_lowercase();
+    TROUBLE_WORDS.iter().any(|word| {
+        text.match_indices(word)
+            .any(|(i, _)| !text[..i].ends_with(|c: char| c.is_alphanumeric()))
+    })
+}
 
 /// `PREFIX[n][b]` has bit i set if byte n of word i is the letter `b`, in either case. Bit 15
 /// stands for `WARNING_WORD`.
@@ -111,8 +206,19 @@ pub(crate) fn looks_like_error(s: &str) -> bool {
     Severity::of(s).flagged
 }
 
-/// Longest template and example to print, in characters.
+/// Longest template and example in JSON and in comparisons, in characters.
 pub(crate) const MAX_CHARS: usize = 200;
+
+/// The same in the text of a summary if not everything fits, to leave room for more patterns.
+/// What a pattern is about is almost always at its start.
+const FREQUENT_CHARS: usize = 120;
+const RARE_CHARS: usize = 160;
+
+/// Shares of the budget: how much may be spent after listing the most frequent patterns, then the
+/// rare errors, then what looks like trouble. Whatever didn't fit gets another chance afterwards.
+const FREQUENT_SHARE: f64 = 0.4;
+const ERRORS_SHARE: f64 = 0.85;
+const TROUBLE_SHARE: f64 = 0.95;
 
 #[derive(Debug, Clone)]
 pub struct SummaryOptions {
@@ -154,6 +260,9 @@ pub struct Pattern {
     pub times: Option<PatternTimes>,
     #[serde(skip)]
     text: PatternText,
+    /// To print instead of `text` if not everything fits.
+    #[serde(skip)]
+    short_text: PatternText,
 }
 
 /// When the lines of one pattern were written.
@@ -212,17 +321,21 @@ struct RareText {
 }
 
 impl PatternText {
-    fn new(c: &Cluster) -> Self {
+    fn new(c: &Cluster, short: bool) -> Self {
         let header = long_header(&c.template);
-        let max_chars = max_chars(c);
-        let template = truncate(&without_header(&c.template, &header, 0), max_chars);
+        // A stack trace also has the message of its cause to show.
+        let (frequent_chars, rare_chars) = match c.trace {
+            None if short => (FREQUENT_CHARS, RARE_CHARS),
+            _ => (max_chars(c), max_chars(c)),
+        };
+        let template = without_header(&c.template, &header, 0);
         let shorten = |line: &str| {
             let line = &*one_line(line);
             let words: Vec<&str> = line.split_whitespace().collect();
             // Otherwise the tokens are not the words, so the header can't be found.
             let short = (!header.is_empty() && words.len() == c.template.len())
                 .then(|| without_header(&words, &header, HEADER_CHARS));
-            truncate(short.as_deref().unwrap_or(line), max_chars)
+            truncate(short.as_deref().unwrap_or(line), rare_chars)
         };
         let rare = match c.examples.first() {
             // The only line says all that the template does. The template of a JSON line is much
@@ -234,11 +347,14 @@ impl PatternText {
                 }
             }
             example => RareText {
-                title: template.clone(),
+                title: truncate(&template, rare_chars),
                 example: example.map(|line| shorten(line)),
             },
         };
-        PatternText { template, rare }
+        PatternText {
+            template: truncate(&template, frequent_chars),
+            rare,
+        }
     }
 }
 
@@ -249,15 +365,7 @@ const HEADER_CHARS: usize = 40;
 
 /// The tokens that vary at the start of the lines, if there are many: times, hosts, threads.
 fn long_header(template: &[String]) -> Range<usize> {
-    let varies = |token: &String| {
-        // `<ID>:<NUM>` is only placeholders and punctuation.
-        let mut inside = false;
-        token.contains('<')
-            && token.chars().all(|c| {
-                inside = c == '<' || inside && c != '>';
-                inside || !c.is_alphanumeric()
-            })
-    };
+    let varies = |token: &String| token.contains('<') && is_value(token);
     // Some logs put a fixed word first.
     let start = template.iter().take(2).position(varies).unwrap_or(0);
     let len = template[start..].iter().take_while(|t| varies(t)).count();
@@ -381,7 +489,7 @@ struct Source {
 
 /// Choose the patterns that fit the budget. `patterns` must be sorted like
 /// [`crate::Drain::into_clusters`] does.
-fn pick(patterns: Vec<Pattern>, total: u64, source: Source, opts: &SummaryOptions) -> Summary {
+fn pick(mut patterns: Vec<Pattern>, total: u64, source: Source, opts: &SummaryOptions) -> Summary {
     let Source {
         times,
         files,
@@ -389,8 +497,9 @@ fn pick(patterns: Vec<Pattern>, total: u64, source: Source, opts: &SummaryOption
     } = source;
     let n = patterns.len();
     // A stack trace has many lines, but that doesn't make it common.
+    let counts: Vec<u64> = patterns.iter().map(|p| p.count).collect();
     let is_rare = |i: usize| {
-        let count = patterns[i].count;
+        let count = counts[i];
         count == 1 || (count as f64 * 100.0) < opts.rare_percent * total as f64
     };
 
@@ -411,51 +520,58 @@ fn pick(patterns: Vec<Pattern>, total: u64, source: Source, opts: &SummaryOption
         .filter(|&i| patterns[i].flagged)
         .collect();
 
+    let looks_bad: Vec<bool> = (patterns.iter())
+        .map(|p| !p.flagged && looks_like_trouble(&p.template))
+        .collect();
+    let (rare_trouble, other_rare): (Vec<usize>, Vec<usize>) =
+        other_rare.into_iter().partition(|&i| looks_bad[i]);
+    let common_trouble: Vec<usize> = (common_order.iter().copied())
+        .filter(|&i| looks_bad[i])
+        .rev()
+        .collect();
+
     // The first line, headings and the note on what was left out.
     let header_cost = tokens(
         if times.is_some() { 330 } else { 200 } + render_files(files.as_ref(), &notes).len(),
     );
     let budget = opts.max_tokens.saturating_sub(header_cost);
+    let full_cost: usize = (0..n).map(|i| cost(&patterns[i], is_rare(i))).sum();
+    if full_cost > budget {
+        for p in &mut patterns {
+            std::mem::swap(&mut p.text, &mut p.short_text);
+        }
+    }
     let mut used = vec![false; n];
     let mut spent = 0;
     let mut frequent_idx = Vec::new();
     let mut rare_idx = Vec::new();
 
-    fill(
-        &common_order,
-        |i| cost(&patterns[i], false),
-        &mut used,
-        &mut frequent_idx,
-        &mut spent,
-        budget / 2,
-    );
-    fill(
-        &rare_errors,
-        |i| cost(&patterns[i], true),
-        &mut used,
-        &mut rare_idx,
-        &mut spent,
-        budget,
-    );
-    fill(
-        &common_errors,
-        |i| cost(&patterns[i], false),
-        &mut used,
-        &mut frequent_idx,
-        &mut spent,
-        budget,
-    );
-    fill(
-        &other_rare,
-        |i| cost(&patterns[i], true),
-        &mut used,
-        &mut rare_idx,
-        &mut spent,
-        budget,
-    );
+    let share = |part: f64| (budget as f64 * part) as usize;
+    for (order, limit) in [
+        (&common_order, share(FREQUENT_SHARE)),
+        (&rare_errors, share(ERRORS_SHARE)),
+        (&rare_trouble, share(TROUBLE_SHARE)),
+        (&rare_errors, budget),
+        (&common_trouble, share(TROUBLE_SHARE)),
+        (&common_errors, budget),
+        (&rare_trouble, budget),
+        (&common_trouble, budget),
+        (&other_rare, budget),
+    ] {
+        let (rare, common): (Vec<usize>, Vec<usize>) = order.iter().partition(|&&i| is_rare(i));
+        for (order, with_example, out) in [
+            (rare, true, &mut rare_idx),
+            (common, false, &mut frequent_idx),
+        ] {
+            let cost = |i: usize| cost(&patterns[i], with_example);
+            fill(&order, cost, &mut used, out, &mut spent, limit);
+        }
+    }
+    // Without an example, some rare ones may still fit.
+    let cost = |i: usize| cost(&patterns[i], false);
     fill(
         &by_count,
-        |i| cost(&patterns[i], false),
+        cost,
         &mut used,
         &mut frequent_idx,
         &mut spent,
@@ -504,7 +620,8 @@ fn to_pattern(c: &Cluster, total: u64, names: Option<&Names>) -> Pattern {
         template: truncate(&template, max_chars(c)),
         location: c.location().map(str::to_string),
         times: None,
-        text: PatternText::new(c),
+        text: PatternText::new(c, false),
+        short_text: PatternText::new(c, true),
     }
 }
 
@@ -800,6 +917,50 @@ mod tests {
     use super::*;
     use crate::drain::{parse, Config};
     use std::io::Cursor;
+
+    #[test]
+    fn trouble_is_recognized_by_whole_words() {
+        for text in [
+            "No space left on device",
+            "java[4321]: segfault at 0",
+            "[WARN] disk is slow",
+            "Can't save in background",
+        ] {
+            assert!(looks_like_trouble(text), "{text}");
+        }
+        for text in [
+            "debug mode is on",
+            "default route set",
+            "skill level 3",
+            "user logged in",
+        ] {
+            assert!(!looks_like_trouble(text), "{text}");
+        }
+    }
+
+    /// A log in which more errors always occur than fit, and many lines occur once.
+    #[test]
+    fn trouble_is_shown_in_a_very_varied_log() {
+        let mut text = String::new();
+        for (i, a) in "abcdefghijklmnopqrstuvwxyz".chars().enumerate() {
+            for b in "bcdfghklmnprstvwxz".chars() {
+                let name = format!("{a}{b}{a}{b}");
+                text.push_str(&format!("INFO {name} {b}{a} loaded {a}{b} {b}{b}{a}\n"));
+                if i < 12 {
+                    let line = format!("ERROR {name} {b}{a} refused {a}{b} {b}{b}{a}\n");
+                    text.push_str(&line.repeat(3));
+                }
+            }
+        }
+        text.push_str("INFO kernel: No space left on device\n");
+        let clusters = crate::parse(&text, &Config::default());
+        let s = summarize(&clusters, &SummaryOptions::default());
+        assert!(s.omitted_patterns > 100);
+        assert!(s.estimated_tokens <= 3_400);
+        let shown = render_text(&s);
+        assert!(shown.contains("No space left on device"), "{shown}");
+        assert!(shown.contains(" refused "), "{shown}");
+    }
 
     #[test]
     fn rare_errors_survive_a_tiny_budget() {

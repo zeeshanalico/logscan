@@ -29,7 +29,7 @@
 <h2>Find the errors you didn’t know to grep for</h2>
 <div class="stack">
 <p><code>grep</code> needs you to know the word. logscan reads the whole file and lists what is in it, so an error that appears once in a million lines can still stand out, with its line number. If there are more patterns than fit, it says how many it left out.</p>
-<p>Set <code>--max-tokens</code> to choose how long the summary may be. Up to half the budget goes to the most frequent patterns and the rest to errors and rare lines, errors first.</p>
+<p>Set <code>--max-tokens</code> to choose how long the summary may be. Up to 40% of the budget goes to the most frequent patterns and the rest to errors and rare lines, errors first.</p>
 </div>
 </div>
 <pre class="out" tabindex="0" aria-label="Example logscan output">$ logscan summarize app.log

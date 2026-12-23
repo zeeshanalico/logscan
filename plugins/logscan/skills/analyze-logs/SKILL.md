@@ -41,10 +41,11 @@ Call `summarize` with absolute paths. In the result:
 - `caused at` names the line of the user's code that caused a crash. The whole stack trace is one entry
   then. Versions before 0.3.0 list every line of a stack trace separately.
 - Placeholders such as `<NUM>`, `<IP>` and `<*>` stand for the parts that vary.
-- `…` near the start of a line stands for the rest of a long header. `show` prints lines in full.
+- `…` stands for text that was cut: the rest of a long header near the start of a line, or the end of a
+  long line. `show` prints lines in full.
 
-If patterns were left out of the summary, raise `max_tokens`: a rare line without a word such as
-"error" or "failed" is the first to be left out. If one pattern mixes unrelated
+If patterns were left out of the summary, raise `max_tokens`: a rare line that doesn't
+sound like a problem is the first to be left out. If one pattern mixes unrelated
 messages, raise `similarity` (default 0.5), and pass the same value to `show`.
 
 If `summarize` has a `times` argument, set it to see when each pattern started and stopped.

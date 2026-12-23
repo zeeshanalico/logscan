@@ -17,10 +17,10 @@ curl -O https://raw.githubusercontent.com/logpai/loghub/master/OpenSSH/OpenSSH_2
 
 ```console
 $ logscan summarize OpenSSH_2k.log
-2,000 lines -> 24 patterns (showing 24, ~1570 tokens)
+2,000 lines -> 25 patterns (showing 25, ~1632 tokens)
 
 Most frequent:
-  [3720fce1]         414x  20.7%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Received disconnect from <IP>: <NUM>: <*> <*> <*>
+  [31bf8e40]         413x  20.6%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Received disconnect from <IP>: <NUM>: Bye Bye [preauth]
   [ad67d9e3]         384x  19.2%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: pam_unix(sshd:auth): authentication failure; logname= uid=<NUM> euid=<NUM> tty=ssh ruser= <*> <*>
   [50ddc7f6]         383x  19.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Failed password for <*> from <IP> port <NUM> <ID>
   [19d0fca0]         135x   6.8%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: pam_unix(sshd:auth): check pass; user unknown
@@ -43,6 +43,7 @@ Most frequent:
 
 Rare (possible anomalies):
   [30c77439]           1x  first at line 1,869  !! Dec 10 11:03:53 LabSZ sshd[25457]: fatal: Write failed: Connection reset by peer [preauth]
+  [53fd17d4]           1x  first at line 964  Dec 10 09:45:06 LabSZ sshd[24761]: Received disconnect from 119.137.62.142: 11: disconnected by user
   [8aa386c2]           1x  first at line 956  Dec 10 09:32:20 LabSZ sshd[24680]: Accepted password for fztu from 119.137.62.142 port 49116 ssh2
   [549387e7]           1x  first at line 957  Dec 10 09:32:20 LabSZ sshd[24680]: pam_unix(sshd:session): session opened for user fztu by (uid=0)
   [ecf44a18]           1x  first at line 965  Dec 10 09:45:06 LabSZ sshd[24680]: pam_unix(sshd:session): session closed for user fztu
@@ -90,24 +91,26 @@ There is no failed password from it in this sample, so this looks like a normal 
 
 ## 3. Know what a summary can hide
 
-The last line above, `disconnected by user`, is also the only one of its kind. But it isn't in the rare section, because it was counted in this pattern:
+A `<*>` in a pattern stands for words that vary. That keeps the summary short, but it also hides those words. This is the third pattern of the summary, without its prefix:
 
 ```text
-[3720fce1]  414x  Received disconnect from <IP>: <NUM>: <*> <*> <*>
+[50ddc7f6]  383x  Failed password for <*> from <IP> port <NUM> <ID>
 ```
 
-That is 413 lines that end in `Bye Bye [preauth]` and one that ends in `disconnected by user`. They have the same number of words and most of those words match, so they share a pattern. A row of `<*>` where you expect fixed words is the sign that different messages were merged.
-
-To separate them, raise `--similarity`. It sets how alike two lines must be, and the default is 0.5:
+Which accounts did the attackers try? To see them apart, raise `--similarity`. It sets how alike two lines must be, and the default is 0.5:
 
 ```console
-$ logscan summarize OpenSSH_2k.log --similarity 0.7 | grep 'Received disconnect'
-  [31bf8e40]         413x  20.6%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Received disconnect from <IP>: <NUM>: Bye Bye [preauth]
-  [bf780128]          45x   2.2%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: error: Received disconnect from <IP>: <NUM>: No more user authentication methods available. [preauth]
-  [838a516a]           7x   0.3%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Received disconnect from <IP>: <NUM>: Closed due to user request. [preauth]
-  [8c5d65c2]           2x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: error: Received disconnect from <IP>: <NUM>: com.jcraft.jsch.JSchException: Auth fail [preauth]
-  [53fd17d4]           1x  first at line 964  Dec 10 09:45:06 LabSZ sshd[24761]: Received disconnect from 119.137.62.142: 11: disconnected by user
+$ logscan summarize OpenSSH_2k.log --similarity 0.9 --max-tokens 8000 | grep 'Failed password for [a-z]* from'
+  [e134e312]         368x  18.4%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Failed password for root from <IP> port <NUM> <ID>
+  [0cc4f52a]           5x   0.2%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Failed password for uucp from <IP> port <NUM> <ID>
+  [842797cb]           3x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Failed password for ftp from <IP> port <NUM> <ID>
+  [f88aaf6d]           3x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Failed password for git from <IP> port <NUM> <ID>
+  [367e954c]           2x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: message repeated <NUM> times: [ Failed password for root from <IP> port <NUM> <ID>]
+  [e1d09823]           2x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Failed password for sshd from <IP> port <NUM> <ID>
+  [79428aa8]           2x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Failed password for mysql from <IP> port <NUM> <ID>
 ```
+
+Almost all attempts were for `root`. The summary has 128 patterns now instead of 25, so it also needs a larger `--max-tokens`. Use a high value only for a question like this one.
 
 Use the same `--similarity` with `show` afterwards, because the patterns and their ids depend on it.
 
@@ -118,6 +121,6 @@ If you already know the word that matters, `grep Accepted` is still the quickest
 1. Run `logscan summarize` and read the **Rare** section first.
 2. Use `logscan show` to get the real lines and the line number of the first one.
 3. Use `sed -n` or `grep` to read what happened around them.
-4. If an important pattern has several `<*>` in a row, run it again with `--similarity 0.7`.
+4. If an important pattern has a `<*>` where you need to know the words, run it again with a higher `--similarity`, such as 0.9.
 
 *Log sample: Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu, Michael R. Lyu. [Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics](https://arxiv.org/abs/2008.06448). ISSRE, 2023.*

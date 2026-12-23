@@ -42,7 +42,7 @@ The time you gave to `diff` is before the first line or after the last line of t
 
 Different messages were grouped together. Check `logscan --version` first: 0.1.0 did this on logs where every line starts with a long prefix, such as syslog. Version 0.1.1 ignores the prefix, so [update](install.md#update-or-remove-it) if you have 0.1.0.
 
-If it still happens, use `--similarity 0.7`. [Find errors in a real log](find-errors-in-a-log.md#3-know-what-a-summary-can-hide) shows an example.
+If it still happens, use a higher `--similarity`, such as 0.7 or 0.9. [Find errors in a real log](find-errors-in-a-log.md#3-know-what-a-summary-can-hide) shows an example.
 
 ## A line I know is in the log is missing from the summary
 

@@ -129,10 +129,11 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
    one final Drain. A test checks that the parallel and sequential results match.
    Only a few chunks are in memory at a time ([`blocks.rs`](logscan-core/src/blocks.rs)), so the log
    can be larger than memory.
-4. **Token budget** ([`summary.rs`](logscan-core/src/summary.rs)): up to half the budget goes to
-   the most frequent patterns, the rest to patterns that look like errors and then to other rare
-   ones, with an example line. A line that looks like an error but is common can be left out, and so
-   can a rare line that doesn't look like one, if the log has more patterns than fit.
+4. **Token budget** ([`summary.rs`](logscan-core/src/summary.rs)): up to 40% of the budget goes
+   to the most frequent patterns, the rest to patterns that look like errors, then to ones that sound
+   like trouble (`cannot open`, `timed out`) and then to other rare ones, with an example line. If the
+   log has more patterns than fit, long lines are cut shorter, and a common error or a rare line that
+   doesn't sound like trouble can be left out.
 
 ## What changed since a deploy
 

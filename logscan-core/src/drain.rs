@@ -65,6 +65,10 @@ const SHORT_MESSAGE: usize = 4;
 /// More variants than that are more likely to be values, such as user names.
 const MAX_VARIANTS: usize = 8;
 
+/// Whatever the similarity, lines that share a template must have this share of their words in
+/// common, not counting values. A lower similarity lowers it.
+const MIN_WORDS: f64 = 0.5;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Minimum fraction of matching tokens for a line to join a template (0.0–1.0).
@@ -387,6 +391,7 @@ impl Drain {
         } = self;
 
         // Find the most similar template in this bucket.
+        let words_needed = config.similarity.min(MIN_WORDS);
         let mut best: Option<(usize, f64)> = None;
         for &idx in &bucket.clusters {
             let template = &clusters[idx].template;
@@ -397,7 +402,10 @@ impl Drain {
                 continue;
             }
             let sim = similarity(&template[skip..], &tokens[skip..]);
-            if sim >= config.similarity && best.is_none_or(|(_, b)| sim > b) {
+            if sim >= config.similarity
+                && best.is_none_or(|(_, b)| sim > b)
+                && share_words(&template[skip..], &tokens[skip..], words_needed)
+            {
                 best = Some((idx, sim));
             }
         }
@@ -583,6 +591,36 @@ fn similarity<T: AsRef<str>>(template: &[String], tokens: &[T]) -> f64 {
         })
         .count();
     matched as f64 / template.len() as f64
+}
+
+/// Do the template and the tokens share enough words, not counting values? Values that match say
+/// little: `memory limit: <NUM> MB, free: <NUM> MB` and `Total memory: <NUM> MB, used: <NUM> MB`
+/// are different messages.
+///
+/// More than `minimum` must be the same. Of one or two words, exactly that much will do: `user bob`
+/// and `user eve` are alike, but not two sentences that share every other word.
+fn share_words<T: AsRef<str>>(template: &[String], tokens: &[T], minimum: f64) -> bool {
+    let (mut same, mut all) = (0, 0);
+    for (t, token) in template.iter().zip(tokens) {
+        let token: &str = token.as_ref();
+        if t == token && !is_value(token) {
+            same += 1;
+            all += 1;
+        } else if t != token && t != WILDCARD {
+            all += 1;
+        }
+    }
+    let needed = minimum * all as f64;
+    same == all || same as f64 > needed || all <= 2 && same as f64 == needed
+}
+
+/// Is the token only placeholders and punctuation, such as `<IP>:<NUM>` or `-`?
+pub(crate) fn is_value(token: &str) -> bool {
+    let mut inside = false;
+    token.chars().all(|c| {
+        inside = c == '<' || inside && c != '>';
+        inside || !c.is_alphanumeric()
+    })
 }
 
 /// Parse on a single thread. Useful as a baseline for benchmarks.
@@ -1110,6 +1148,25 @@ mod tests {
                 let lines: u64 = clusters.iter().map(|c| c.lines).sum();
                 assert_eq!(lines, text.lines().count() as u64);
             }
+        }
+    }
+
+    #[test]
+    fn values_do_not_make_messages_alike() {
+        let mut text = String::new();
+        for i in 1..=20 {
+            text.push_str(&format!(
+                "INFO Total memory: {i} MB, used: {i}.5 MB\n\
+                 INFO memory limit: {i} MB, free: {i}.5 MB\n\
+                 INFO started\nINFO cache is warm\n"
+            ));
+        }
+        let templates = templates(&parse(&text, &Config::default()));
+        for expected in [
+            "INFO Total memory: <NUM> MB, used: <NUM> MB",
+            "INFO memory limit: <NUM> MB, free: <NUM> MB",
+        ] {
+            assert!(templates.iter().any(|t| t == expected), "{templates:?}");
         }
     }
 

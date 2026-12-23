@@ -36,7 +36,7 @@ An AI agent that can run tools doesn't need the copying. See [Use logscan with C
 
 ## Choose a token budget
 
-`--max-tokens` sets the approximate size of the summary. The default is 3,400. If not everything fits, logscan gives up to half of the space to the most frequent patterns, then lists errors, rare ones first, then other rare lines, and tells you how many it left out:
+`--max-tokens` sets the approximate size of the summary. The default is 3,400. If not everything fits, logscan gives up to 40% of the space to the most frequent patterns, then lists errors, rare ones first, then lines that sound like trouble, such as `cannot open` or `timed out`, then other rare lines. It also cuts long lines shorter, marked with `…`, and tells you how many patterns it left out:
 
 ```console
 $ logscan summarize app.log --max-tokens 350
