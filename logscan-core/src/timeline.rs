@@ -55,6 +55,8 @@ impl std::error::Error for TimeError {}
 pub enum LogError {
     Read(io::Error),
     Time(TimeError),
+    /// No line has the id of the request, or too many do.
+    Id(String),
 }
 
 impl fmt::Display for LogError {
@@ -62,6 +64,7 @@ impl fmt::Display for LogError {
         match self {
             LogError::Read(e) => e.fmt(f),
             LogError::Time(e) => e.fmt(f),
+            LogError::Id(message) => f.write_str(message),
         }
     }
 }
@@ -415,6 +418,11 @@ impl Timeline {
         let clocks = &self.clocks[file];
         // There are as many clocks as blocks, unless the log is changed while it is read.
         clocks.get(block).or(clocks.last()).cloned()
+    }
+
+    /// The time of the last line in one block of a file, unless it is the last block.
+    pub fn end_of(&self, file: usize, block: usize) -> Option<Moment> {
+        self.clocks[file].get(block + 1)?.current
     }
 
     /// Find the point in the log that a person means by `typed`.

@@ -92,10 +92,19 @@ impl Names {
         Some(Names { names, folder })
     }
 
+    pub fn path(&self, file: usize) -> &str {
+        &self.names[file]
+    }
+
+    /// The path without the folder that all files are in.
+    pub fn short(&self, file: usize) -> &str {
+        &self.names[file][self.folder.len()..]
+    }
+
     pub fn pattern(&self, c: &Cluster) -> PatternFiles {
         let first = self.names[c.places.first].clone();
         PatternFiles {
-            name: first[self.folder.len()..].to_string(),
+            name: self.short(c.places.first).to_string(),
             first,
             count: c.places.counts.len(),
             most: self.most(c),

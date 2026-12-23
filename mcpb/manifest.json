@@ -26,7 +26,8 @@
   "tools": [
     { "name": "summarize", "description": "Group every line of one or more log files into patterns and return a short summary." },
     { "name": "diff", "description": "Compare logs before and after a time, and list the patterns that are new or more common." },
-    { "name": "show", "description": "Show raw log lines that match one pattern." }
+    { "name": "show", "description": "Show raw log lines that match one pattern." },
+    { "name": "trace", "description": "Show everything that happened to one request, by its id, across files." }
   ],
   "compatibility": { "platforms": ["darwin", "linux", "win32"] }
 }

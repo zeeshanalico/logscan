@@ -271,3 +271,36 @@ fn files_and_folders_are_summarized_together() {
     let text = run(&["summarize", "logs", "--sequential"]);
     assert!(text.contains("reads only a single file"), "{text}");
 }
+
+#[test]
+fn trace_follows_a_request_through_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("logs");
+    fs::create_dir(&logs).unwrap();
+    let mut old = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+    old.write_all(b"2026-12-04T15:00:01.250Z INFO GET /pay req=ab12\n")
+        .unwrap();
+    fs::write(logs.join("web.log.1.gz"), old.finish().unwrap()).unwrap();
+    fs::write(
+        logs.join("api.log"),
+        "2026-12-04T15:00:02.500Z ERROR lost req=ab12\n2026-12-04T15:00:03Z INFO req=cd34\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| logscan().args(args).current_dir(&dir).output().unwrap();
+
+    let output = run(&["trace", "logs", "ab12"]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.ends_with(
+            "    +0.000s  web.log.1.gz:1  2026-12-04T15:00:01.250Z INFO GET /pay req=ab12\n    \
+             +1.250s  api.log:1       !! 2026-12-04T15:00:02.500Z ERROR lost req=ab12\n"
+        ),
+        "{text}"
+    );
+
+    let output = run(&["trace", "logs", "ef56"]);
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("no line has the id \"ef56\""), "{error}");
+}

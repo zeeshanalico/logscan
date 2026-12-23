@@ -12,6 +12,7 @@ logscan summarize app.log --json           # structured output for tools and age
 logscan show app.log <id> -n 10            # example lines for one pattern
 logscan diff app.log --since 15:10         # what is new or more common since 15:10
 logscan summarize /var/log/nginx           # all logs in a folder, also .gz, as one summary
+logscan trace logs/ <request id>           # what happened to one request, across files
 ```
 
 Part of the summary of that log:
