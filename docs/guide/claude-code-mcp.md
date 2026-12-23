@@ -4,7 +4,7 @@ order: 5
 ---
 # Analyze logs with Claude Code and other MCP clients
 
-The logscan MCP server lets Claude Code and other AI agents analyze large log files by themselves. The agent gets three tools, `summarize`, `diff` and `show`, so it can read a whole log as a short summary instead of filling its context with raw lines.
+The logscan MCP server lets Claude Code and other AI agents analyze large log files by themselves. The agent gets four tools, `summarize`, `diff`, `show` and `trace`, so it can read a whole log as a short summary instead of filling its context with raw lines.
 
 ## Set it up in Claude Code
 
@@ -68,7 +68,17 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 | `since` | none | Return only lines since this time |
 | `similarity` | 0.5 | Must match the value given to `summarize` or `diff` |
 
-`diff`, `times` and `show`'s `since` need version 0.2.0 or newer. Before 0.3.0, the argument is `file` and takes a single uncompressed file. Newer versions still accept that name.
+**`trace`** returns everything that happened to [one request](follow-a-request.md), in order of time and across files.
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `files` | required | Paths of the logs, or of folders. Give the logs of all services that the request may have reached |
+| `id` | required | The request id, trace id or other id, as the logs have it |
+| `only` | false | Leave out lines that have only another id of the request, such as its trace id |
+| `max_tokens` | 3400 | Approximate size of the result |
+| `json` | false | Return JSON |
+
+`diff`, `times` and `show`'s `since` need version 0.2.0 or newer, and `trace` needs 0.4.0. Before 0.3.0, the argument is `file` and takes a single uncompressed file. Newer versions still accept that name.
 
 The agent sees the same text as the [command line](analyze-large-log-files.md) prints, and the ids work in both.
 
@@ -80,6 +90,7 @@ Adding this to your project's `CLAUDE.md`, or your agent's own instructions file
 For log files over a few hundred lines, call logscan `summarize` before reading or
 grepping the file. If it says that patterns were omitted, raise max_tokens. Use `show`
 for the real lines. If something broke after a known time, use `diff`.
+To see what happened to one request, use `trace` with its id.
 ```
 
 ## What it can access

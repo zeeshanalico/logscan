@@ -4,7 +4,7 @@ order: 7
 ---
 # logscan options reference
 
-logscan has four commands: `summarize` groups a log into patterns, `diff` compares it before and after a time, `show` prints the real lines behind one pattern, and `generate` writes a sample log. This page explains every option. `diff`, `--times` and `show --since` need version 0.2.0 or newer. Several files, folders and `.gz` files need 0.3.0 or newer.
+logscan has five commands: `summarize` groups a log into patterns, `diff` compares it before and after a time, `show` prints the real lines behind one pattern, `trace` follows one request, and `generate` writes a sample log. This page explains every option. `diff`, `--times` and `show --since` need version 0.2.0 or newer. Several files, folders and `.gz` files need 0.3.0 or newer, and `trace` needs 0.4.0.
 
 ## logscan summarize
 
@@ -45,6 +45,18 @@ Give the same files as for `summarize` or `diff`, or the ids can differ. `<ID>` 
 | `-n`, `--count <N>` | 5 | How many lines to print, starting from the first match in the file |
 | `--since <TIME>` | off | Print only lines since this time |
 | `--similarity <0.0-1.0>` | 0.5 | Must be the same value you used with `summarize` or `diff` |
+
+## logscan trace
+
+`logscan trace [OPTIONS] <FILE>... <ID>`
+
+This prints all lines that have the id of one request, in order of time. [Follow one request](follow-a-request.md) explains the output. `<ID>` is the id as the logs have it, not a pattern id.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--only` | off | Leave out lines that have only another id of the request, such as its trace id |
+| `--max-tokens <N>` | 3400 | Approximate size of the output |
+| `--json` | off | Print JSON |
 
 ## logscan generate
 
@@ -137,10 +149,26 @@ With `--times`, the object has a `times` field with the time span of the log (`f
 
 Each pattern has `id`, `template`, `flagged`, `example` and `location` as above, its number of lines `before` and `after`, and the time and line where it first appeared (`first`, `first_line`). `ratio` says how many times as often it appears since then. It is `null` for new patterns.
 
+`logscan trace --json` prints these fields:
+
+| Field | Meaning |
+|---|---|
+| `id` | The id you gave |
+| `total_entries`, `errors` | Log entries of the request, and how many of them look like errors |
+| `first`, `last`, `duration_ms` | The time of the first and last one, and the milliseconds between them. `null` if the logs have no times |
+| `files_read`, `files` | The number of files that were read, and those that have the request, each with `path` and `count` |
+| `followed_ids` | Other ids of the request whose lines are included, each with `name` and `id` |
+| `other_ids` | More ids in the entries, which were not followed |
+| `entries` | The entries, in order of time |
+| `omitted_entries` | Entries left out because of `--max-tokens` |
+| `estimated_tokens` | Approximate size of the text output |
+
+Each entry has its `file` (with several files or a folder), `line`, number of `lines`, `time`, `after_ms` since the first entry, `flagged` and `text`. A stack trace has only its error as `text`, and a `location` as above. `notes` is the same as for `summarize`.
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | It worked, whether or not the log contains errors |
-| 1 | A file couldn't be read, no pattern has that id, the similarity is out of range, or the log's times can't be used |
+| 1 | A file couldn't be read, no pattern or line has that id, the similarity is out of range, or the log's times can't be used |
 | 2 | An option is wrong or missing |

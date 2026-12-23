@@ -5,8 +5,9 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use logscan_core::{
-    compare, decode, examples, examples_since, normalize_id, parse, render_comparison, render_text,
-    summarize, summarize_logs, summarize_with_times, Config, Summary, SummaryOptions,
+    compare, decode, examples, examples_since, normalize_id, parse, render_comparison,
+    render_request, render_text, summarize, summarize_logs, summarize_with_times, trace_request,
+    Config, Summary, SummaryOptions,
 };
 
 mod generate;
@@ -92,6 +93,23 @@ enum Command {
         /// Must match the value used with `summarize` or `diff`
         #[arg(long, default_value_t = 0.5)]
         similarity: f64,
+    },
+    /// Show everything that happened to one request, in order of time and across files
+    Trace {
+        /// Log files to read, plain or gzip, or folders of them ("-" for stdin)
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
+        /// Id of the request as the logs have it, e.g. 4bf92f3577b34da6
+        id: String,
+        /// Don't include lines that only have another id of the request, such as its trace id
+        #[arg(long)]
+        only: bool,
+        /// Approximate maximum size of the output, in LLM tokens
+        #[arg(long, default_value_t = SummaryOptions::default().max_tokens)]
+        max_tokens: usize,
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
     },
     /// Write a synthetic log with a hidden incident (for demos and benchmarks)
     Generate {
@@ -217,6 +235,21 @@ fn main() -> Result<()> {
                 );
             };
             print_out(&examples)?;
+        }
+        Command::Trace {
+            files,
+            id,
+            only,
+            max_tokens,
+            json,
+        } => {
+            let request = trace_request(input::open(&files)?, &id, !only, max_tokens)
+                .with_context(|| format!("searching {}", describe(&files)))?;
+            if json {
+                print_out(&format!("{}\n", serde_json::to_string_pretty(&request)?))?;
+            } else {
+                print_out(&render_request(&request))?;
+            }
         }
         Command::Generate { out, lines, seed } => {
             generate::write_sample(&out, lines, seed)

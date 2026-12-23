@@ -23,6 +23,7 @@
 //!
 //! [`summarize_with_times`] also reads the timestamps, and shows when each pattern was written.
 //! [`compare`] uses them to find the patterns that are new or more common since a given time.
+//! [`trace_request`] lists all lines that have the id of one request, in order of time.
 
 mod blocks;
 mod compare;
@@ -35,6 +36,7 @@ mod json;
 pub mod mask;
 mod places;
 mod prefix;
+mod request;
 mod sample;
 mod stamp;
 pub mod summary;
@@ -46,6 +48,7 @@ pub use decode::decode;
 pub use drain::{parse, parse_parallel, parse_reader, Cluster, Config, Drain, WILDCARD};
 pub use files::Logs;
 pub use places::{FileCount, FileLines, Files, PatternFiles};
+pub use request::{render_request, trace_request, OtherId, Request, RequestEntry};
 pub use summary::{
     examples, normalize_id, render_examples, render_text, summarize, summarize_logs,
     summarize_with_times, LogTimes, Pattern, PatternTimes, Summary, SummaryOptions,

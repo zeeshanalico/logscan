@@ -35,16 +35,17 @@ A database timeout, a failed login token and three crashes stand out, and nobody
 4. [Find errors in a real log](find-errors-in-a-log.md): a walkthrough on an SSH server under attack
 5. [Find out why an app crashed](find-why-an-app-crashed.md), from the stack traces in its log
 6. [See what changed after a deploy](what-changed-since-a-deploy.md)
-7. [Reduce log tokens for Claude, ChatGPT and other AI tools](reduce-log-tokens.md)
-8. [Use logscan with Claude Code and other MCP clients](claude-code-mcp.md)
-9. [Analyze JSON logs](json-logs.md)
-10. [Options reference](options.md)
-11. [logscan on Windows](windows.md)
-12. [Troubleshooting](troubleshooting.md)
+7. [Follow one request through several files](follow-a-request.md)
+8. [Reduce log tokens for Claude, ChatGPT and other AI tools](reduce-log-tokens.md)
+9. [Use logscan with Claude Code and other MCP clients](claude-code-mcp.md)
+10. [Analyze JSON logs](json-logs.md)
+11. [Options reference](options.md)
+12. [logscan on Windows](windows.md)
+13. [Troubleshooting](troubleshooting.md)
 
 ## When to use something else
 
-- **You know the exact text you want.** `grep` or `ripgrep` is faster and shows every match. logscan helps when you don't know what to look for.
+- **You know the exact text you want.** `grep` or `ripgrep` is faster and shows every match, unless it is the [id of a request](follow-a-request.md). logscan helps when you don't know what to look for.
 - **You need charts, alerts or months of history.** Use a log platform. logscan reads the files you give it and stores nothing.
 
 The output in this guide comes from logscan 0.3.0 on Linux. Older versions group some logs differently, so [update it](install.md#update-or-remove-it) if your results don't match.

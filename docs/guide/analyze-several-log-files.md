@@ -99,4 +99,6 @@ This is how long 10 million lines (650 MB) take on a cloud machine with 4 virtua
 | The same 8 files as `.gz` | 5 seconds | 0.2 GB |
 | A folder with 2,000 files | 4 to 6 seconds | 0.4 GB |
 
+To see what happened to a single request in all of these files, [follow it by its id](follow-a-request.md).
+
 Next: [find errors in a real log](find-errors-in-a-log.md).

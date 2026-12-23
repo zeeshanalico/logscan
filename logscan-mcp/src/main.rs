@@ -1,11 +1,11 @@
-//! MCP server exposing `summarize`, `diff` and `show` as tools over stdio.
+//! MCP server exposing `summarize`, `diff`, `show` and `trace` as tools over stdio.
 //!
 //! Stdout carries the protocol, so nothing else may be printed there.
 
 use anyhow::{bail, Context, Result};
 use logscan_core::{
-    compare, examples, examples_since, normalize_id, render_comparison, render_text,
-    summarize_logs, summarize_with_times, Config, Logs, SummaryOptions,
+    compare, examples, examples_since, normalize_id, render_comparison, render_request,
+    render_text, summarize_logs, summarize_with_times, trace_request, Config, Logs, SummaryOptions,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -20,7 +20,8 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const INSTRUCTIONS: &str = "Compress large log files into a few patterns. Call `summarize` first \
     instead of reading or grepping a big log, then `show` with a pattern id to see raw lines. If \
-    something broke after a known time, such as a deploy, call `diff` to see what changed.";
+    something broke after a known time, such as a deploy, call `diff` to see what changed. To \
+    see what happened to one request, call `trace` with its id.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +84,28 @@ struct ShowArgs {
     /// Must match the value used with `summarize` or `diff`.
     #[serde(default = "default_similarity")]
     similarity: f64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TraceArgs {
+    /// Paths of the log files to read, plain or gzip, or of folders of them. Pass the logs of all
+    /// services that the request may have reached. Prefer absolute paths.
+    #[serde(alias = "file", deserialize_with = "one_or_many")]
+    files: Vec<String>,
+    /// The whole id of the request as the logs have it: a request id, trace id, correlation id or
+    /// any other text that only its lines have.
+    id: String,
+    /// Leave out lines that only have another id of the request, such as the trace id that some of
+    /// its lines show next to the request id.
+    #[serde(default)]
+    only: bool,
+    /// Approximate maximum size of the result, in LLM tokens.
+    #[serde(default = "default_max_tokens")]
+    max_tokens: usize,
+    /// Return JSON instead of text. JSON is larger than max_tokens suggests.
+    #[serde(default)]
+    json: bool,
 }
 
 /// Accepts a single path too. It was the only way before logscan could read several files, and
@@ -163,6 +186,18 @@ impl LogscanServer {
     )]
     async fn show(&self, Parameters(args): Parameters<ShowArgs>) -> Result<String, String> {
         run_blocking(move || run_show(&args)).await
+    }
+
+    #[tool(
+        description = "Show everything that happened to one request: all log lines that have its \
+            id, in order of time and across files, with the time since the first one. If those \
+            lines name a trace id or another id of the request, lines with that one are included. \
+            Errors are marked, and a stack trace is one entry. To find an id, call `show` on an \
+            error.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn trace(&self, Parameters(args): Parameters<TraceArgs>) -> Result<String, String> {
+        run_blocking(move || run_trace(&args)).await
     }
 }
 
@@ -253,6 +288,20 @@ fn run_show(args: &ShowArgs) -> Result<String> {
     examples.with_context(|| {
         format!("no pattern with id {id}; call `summarize` with the same files to list ids")
     })
+}
+
+fn run_trace(args: &TraceArgs) -> Result<String> {
+    let request = trace_request(
+        open_logs(&args.files)?,
+        &args.id,
+        !args.only,
+        args.max_tokens,
+    )
+    .with_context(|| format!("searching {}", describe(&args.files)))?;
+    if args.json {
+        return Ok(serde_json::to_string_pretty(&request)?);
+    }
+    Ok(render_request(&request))
 }
 
 fn config_with(similarity: f64) -> Result<Config> {

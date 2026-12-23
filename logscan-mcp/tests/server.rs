@@ -51,7 +51,7 @@ async fn lists_all_tools() {
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     names.sort();
-    assert_eq!(names, ["diff", "show", "summarize"]);
+    assert_eq!(names, ["diff", "show", "summarize", "trace"]);
     client.cancel().await.unwrap();
 }
 
@@ -222,5 +222,36 @@ async fn several_files_are_read_together() {
     }
     let result = call(&client, "summarize", json!({ "files": [] })).await;
     assert_eq!(result.is_error, Some(true));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn trace_follows_a_request_through_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let [api, web] = ["api.log", "web.log"].map(|name| dir.path().join(name));
+    std::fs::write(&api, "2026-12-04T15:00:02Z ERROR lost req=ab12\n").unwrap();
+    std::fs::write(&web, "2026-12-04T15:00:01Z INFO GET /pay req=ab12\n").unwrap();
+    let client = connect().await;
+
+    let args = json!({ "files": dir.path(), "id": "ab12" });
+    let result = call(&client, "trace", args).await;
+    let text_result = text(&result);
+    assert!(text_result.starts_with("ab12: 2 entries in 2 of 2 files, 1 looks like an error"));
+    let (first, second) = (text_result.find("web.log:1"), text_result.find("api.log:1"));
+    assert!(first.is_some() && first < second, "{text_result}");
+
+    let args = json!({ "files": dir.path(), "id": "ab12", "json": true });
+    let result = call(&client, "trace", args).await;
+    let request: Value = serde_json::from_str(text(&result)).unwrap();
+    assert_eq!(request["entries"][1]["after_ms"], 1_000);
+
+    let args = json!({ "files": dir.path(), "id": "ab1" });
+    let result = call(&client, "trace", args).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(
+        text(&result).contains("Give the whole id"),
+        "{}",
+        text(&result)
+    );
     client.cancel().await.unwrap();
 }

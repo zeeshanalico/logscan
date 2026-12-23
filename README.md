@@ -58,12 +58,13 @@ cargo build --release
 ./target/release/logscan show app.log <id> -n 10             # drill into one pattern
 ./target/release/logscan diff app.log --since 15:10          # what is new or more common since 15:10
 ./target/release/logscan summarize /var/log/nginx            # all logs in a folder, also .gz, as one summary
+./target/release/logscan trace logs/ <request id>            # what happened to one request, across files
 ```
 
 ## Use it from an AI agent (MCP)
 
 `logscan-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that talks
-over stdio, so an agent can call `summarize`, `diff` and `show` itself instead of grepping.
+over stdio, so an agent can call `summarize`, `diff`, `show` and `trace` itself instead of grepping.
 
 ```bash
 cargo build --release -p logscan-mcp
@@ -95,6 +96,7 @@ Then ask, for example, *"Summarize /var/log/app.log and show me the rare errors.
 | `summarize` | `files`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `times` (false) |
 | `diff` | `files`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false) |
 | `show` | `files`, `id`, `count` (5), `since` (none), `similarity` (0.5) |
+| `trace` | `files`, `id`, `only` (false), `max_tokens` (3400), `json` (false) |
 
 Arguments mean the same as in the CLI, and pattern ids work in both. `files` takes files,
 also gzip ones, and folders of logs. It can't have `-`, because stdin carries the protocol. Prefer absolute paths:
@@ -139,7 +141,7 @@ are new or clearly more common, errors first. `summarize --times` shows when eac
 its lines over time. [The guide](docs/guide/what-changed-since-a-deploy.md) has examples and the timestamp
 formats that are read.
 
-Timestamps are read only for these two options and `show --since`
+Timestamps are read only for these two options, `show --since` and `trace`
 ([`stamp.rs`](logscan-core/src/stamp.rs), [`timeline.rs`](logscan-core/src/timeline.rs)). Each pattern
 then counts its lines per slot of time while the log is parsed, so ids are the same as in a plain summary
 ([`compare.rs`](logscan-core/src/compare.rs)).
@@ -154,6 +156,15 @@ pattern is in. [The guide](docs/guide/analyze-several-log-files.md) has an examp
 - **gzip is unpacked in memory**, and again in every pass if the logs are larger than 128 MB together, but never to disk ([`files.rs`](logscan-core/src/files.rs)).
 - **The oldest file is read first**, going by the timestamps in a sample of each. Every command does this, so
   that ids are the same in all of them ([`timeline.rs`](logscan-core/src/timeline.rs)).
+
+## Follow one request
+
+`logscan trace logs/ <id>` lists every line that has the id of a request, in order of time and across files,
+with the time since the first one. [The guide](docs/guide/follow-a-request.md) has an example.
+
+- **Other ids of the request are followed once.** If a line has the given id and also a `trace_id`, lines with
+  that trace id are included, because a service may log only one of them ([`request.rs`](logscan-core/src/request.rs)).
+- **Files are put on one timeline**, the same as for `diff`.
 
 ## JSON logs
 
@@ -224,6 +235,7 @@ There is also a criterion benchmark on a different 500k-line input: `cargo bench
 - [x] Timestamp parsing and per-pattern rate over time
 - [x] Streaming for multi-GB files
 - [x] Several files, folders and `.gz` in one summary
+- [x] `trace <id>`: everything that happened to one request, across files
 - [x] Auto-detect JSON logs and group by level and message
 - [x] GitHub Actions CI: fmt, clippy, test
 

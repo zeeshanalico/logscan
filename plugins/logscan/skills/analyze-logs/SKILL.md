@@ -60,7 +60,9 @@ clock, often UTC, so convert the user's local time first and check the `Since:` 
    happened just before an error often explains it, and in older versions the stack trace continues after it.
 3. Look for the earliest error that explains the others. The loudest one is often a consequence: a
    thousand timeouts can follow from one refused connection.
-4. If the project's source is available, open the file and line that `caused at` or the error names.
+4. If an error has a request id or trace id and there is a `trace` tool, call it with that id and the logs of
+   all services. It lists what happened to that request in order of time. The cause is often a line of another service.
+5. If the project's source is available, open the file and line that `caused at` or the error names.
 
 `show` returns the first matching lines, not the latest. For a problem at a known time, pass `since` if
 `show` has it, and check that the timestamps fit. If the log covers many days, cut out the relevant part to a temporary file and
