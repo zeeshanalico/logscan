@@ -73,6 +73,8 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
 1. **Masking** ([`mask.rs`](logscan-core/src/mask.rs)): variable parts become placeholders:
    `/api/users/8812` → `/api/users/<NUM>`, `ip=10.0.4.17:8443` → `ip=<IP>:<NUM>`.
    Tokens without digits aren't copied, so the common case allocates nothing.
+   A line that is a JSON object is first reduced to its level and message
+   ([`json.rs`](logscan-core/src/json.rs)), see [JSON logs](#json-logs).
 2. **Template mining** ([`drain.rs`](logscan-core/src/drain.rs)): an implementation of
    [Drain](https://jiemingzhu.github.io/pub/pjhe_icws2017.pdf). Lines are bucketed by token
    count and leading tokens, then join the most similar template; differing positions become `<*>`.
@@ -81,6 +83,25 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
    one final Drain. A test checks that the parallel and sequential results match.
 4. **Token budget** ([`summary.rs`](logscan-core/src/summary.rs)): half the budget goes to the
    most frequent patterns, the rest to rare ones (error-like first) with an example line.
+
+## JSON logs
+
+JSON lines are detected automatically, line by line, so mixed files work too. They are grouped by
+level and message, whatever the spacing or field order:
+
+```text
+{"time": "2026-12-04T14:02:11Z", "level": "info", "msg": "job 7 done"}      ->  info job <NUM> done
+{"level": "info", "msg": "request done", "error": "connection reset"}       ->  info+error request done error=connection reset
+```
+
+- The usual field names of common loggers are recognised (`level`, `severity`, `msg`, `message`,
+  `event`, ...), and so are pino's numeric levels and JSON wrapped in Docker's `log` field.
+- `+error` marks a line that looks like an error although its level doesn't say so. Such lines never
+  share a pattern with healthy ones.
+- Other fields are left out of the pattern. Example lines are always printed raw, so `show` still
+  has them.
+- Lines without a message are grouped by all their fields.
+- A line that isn't one complete JSON object, such as JSON after a text prefix, is read as text.
 
 ## Design decisions
 
@@ -119,7 +140,7 @@ There is also a criterion benchmark on a different 500k-line input: `cargo bench
 - [ ] `diff --since <time>`: patterns that are new or spiking after a deploy
 - [ ] Timestamp parsing and per-pattern rate over time
 - [ ] Memory-mapped input and streaming for multi-GB files
-- [ ] Auto-detect JSON logs and group by message field
+- [x] Auto-detect JSON logs and group by level and message
 - [x] GitHub Actions CI: fmt, clippy, test
 
 ## Layout

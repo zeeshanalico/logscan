@@ -19,6 +19,7 @@
 use rayon::prelude::*;
 
 use crate::fnv::Fnv;
+use crate::json::tokenize_json;
 use crate::mask::tokenize;
 
 /// Placeholder for template positions that vary between lines.
@@ -93,9 +94,9 @@ impl Drain {
         }
     }
 
-    /// Add one raw log line. `line_no` is 1-based.
+    /// Add one raw log line, plain text or JSON. `line_no` is 1-based.
     pub fn add_line(&mut self, line: &str, line_no: usize) {
-        let tokens = tokenize(line);
+        let tokens = tokenize_json(line).unwrap_or_else(|| tokenize(line));
         if tokens.is_empty() {
             return;
         }
@@ -320,6 +321,72 @@ mod tests {
             .find(|c| c.template_string().contains("panic"))
             .unwrap();
         assert_eq!(panic.first_line, 1_001);
+    }
+
+    /// 20,000 routine JSON lines and one panic. Python's `json.dumps` writes a space after
+    /// `:` and `,`; most other loggers don't.
+    fn json_log(colon: &str, comma: &str) -> String {
+        let line = |i: usize, level: &str, msg: &str| {
+            format!(
+                "{{\"time\"{colon}\"2026-12-04T14:02:{:02}Z\"{comma}\"level\"{colon}\"{level}\"{comma}\"msg\"{colon}\"{msg}\"{comma}\"id\"{colon}{i}}}\n",
+                i % 60
+            )
+        };
+        let mut text = String::new();
+        for i in 0..20_000 {
+            if i == 12_345 {
+                text.push_str(&line(i, "fatal", "worker panic"));
+            }
+            text.push_str(&match i % 4 {
+                0 => line(i, "info", "request completed"),
+                1 => line(i, "info", "job finished"),
+                2 => line(i, "debug", "cache hit"),
+                _ => line(i, "warn", "slow query"),
+            });
+        }
+        text
+    }
+
+    #[test]
+    fn json_errors_are_not_merged_into_routine_lines() {
+        let config = Config {
+            chunk_lines: 1_000,
+            ..Config::default()
+        };
+        for text in [json_log(": ", ", "), json_log(":", ",")] {
+            for clusters in [parse(&text, &config), parse_parallel(&text, &config)] {
+                assert_eq!(
+                    templates(&clusters),
+                    [
+                        "debug cache hit",
+                        "fatal worker panic",
+                        "info job finished",
+                        "info request completed",
+                        "warn slow query",
+                    ]
+                );
+                let panic = clusters.last().unwrap();
+                assert_eq!((panic.count, panic.first_line), (1, 12_346));
+                // Examples stay raw, so no field is lost.
+                assert!(panic.examples[0].contains("12345"));
+            }
+        }
+    }
+
+    #[test]
+    fn json_error_field_keeps_a_line_out_of_a_similar_pattern() {
+        let mut text = "{\"level\": \"info\", \"msg\": \"request done in 5ms\"}\n".repeat(100);
+        text.push_str(
+            "{\"level\": \"info\", \"msg\": \"request done\", \"error\": \"connection reset\"}\n",
+        );
+        let clusters = parse(&text, &Config::default());
+        assert_eq!(
+            templates(&clusters),
+            [
+                "info request done in <NUM>",
+                "info+error request done error=connection reset",
+            ]
+        );
     }
 
     #[test]

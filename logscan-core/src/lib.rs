@@ -8,6 +8,7 @@
 //!
 //! Pipeline:
 //! 1. [`mask`]: replace variable-looking tokens (numbers, IPs, hex ids) with placeholders.
+//!    A line that is a JSON object is first reduced to its level and message.
 //! 2. [`drain`]: group masked lines into templates with the Drain algorithm,
 //!    running independent chunks in parallel with rayon and merging the results.
 //! 3. [`summary`]: pick the patterns that matter most and fit them into a token budget,
@@ -15,6 +16,7 @@
 
 pub mod drain;
 mod fnv;
+mod json;
 pub mod mask;
 pub mod summary;
 

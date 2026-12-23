@@ -1,0 +1,390 @@
+//! JSON log lines.
+//!
+//! Split on whitespace, a JSON line is mostly keys and punctuation, which look alike on
+//! every line. Drain would then merge unrelated messages, and whether it did would depend
+//! on the spacing the logger used. So a line that is a JSON object is reduced to what a
+//! plain-text logger would have printed:
+//!
+//! | input                                              | tokens                              |
+//! |----------------------------------------------------|-------------------------------------|
+//! | `{"ts": 1, "level": "info", "msg": "job 7 done"}`  | `info job <NUM> done`               |
+//! | `{"level":50,"msg":"boom"}`                        | `error boom`                        |
+//! | `{"level":"info","msg":"done","err":"disk full"}`  | `info+error done err=disk full`     |
+//! | `{"level":"info","path":"/users/8"}`               | `info path=/users/<NUM>`            |
+//!
+//! Three rules keep errors visible:
+//!
+//! - The level comes first, so it is part of Drain's bucket key and is never averaged away.
+//! - A line that looks like an error although its level doesn't say so gets `+error` on that
+//!   first token, so it can't join a pattern of healthy lines.
+//! - Fields other than the message are dropped, except those that look like errors.
+
+use std::borrow::Cow;
+
+use serde_json::Value;
+
+use crate::mask::mask_token;
+use crate::summary::looks_like_error;
+
+/// Fields that hold the level, best first. Names are compared in lowercase.
+const LEVEL_FIELDS: &[&str] = &[
+    "level",
+    "severity",
+    "lvl",
+    "levelname",
+    "loglevel",
+    "log.level",
+    "level.name",
+    "record.level.name", // loguru
+    "severitytext",      // OpenTelemetry
+    "severity_text",
+    "@l", // Serilog
+];
+
+/// Fields that hold the message, best first.
+const MESSAGE_FIELDS: &[&str] = &[
+    "message",
+    "msg",
+    "fields.message", // Rust `tracing`
+    "record.message", // loguru
+    "jsonpayload.message",
+    "textpayload", // Google Cloud
+    "@m",          // Serilog
+    "@mt",
+    "renderedmessage",
+    "messagetemplate",
+    "event", // structlog
+    "log",   // Docker
+    "body",
+    "text",
+];
+
+/// Any non-empty value under one of these names means that something went wrong.
+const ERROR_FIELDS: &[&str] = &[
+    "err",
+    "error",
+    "errors",
+    "exc",
+    "exc_info",
+    "exc_text",
+    "exception",
+    "panic",
+    "stacktrace",
+    "stack_trace",
+    "traceback",
+    "@x",
+];
+
+/// Level names that mean an error but contain none of the words `looks_like_error` knows.
+const ERROR_LEVELS: &[&str] = &[
+    "err",
+    "crit",
+    "alert",
+    "emerg",
+    "emergency",
+    "severe",
+    "e",
+    "f",
+];
+
+/// Caps on words kept per line, so one stack trace can't outgrow the summary's budget.
+const MAX_MESSAGE_WORDS: usize = 50;
+const MAX_FIELD_WORDS: usize = 30;
+
+/// Loggers wrapped in loggers, e.g. Docker around an app that already logs JSON.
+const MAX_NESTING: usize = 3;
+
+/// A scalar inside the object, with its dotted path in lowercase.
+struct Field {
+    path: String,
+    value: Value,
+}
+
+/// Masked tokens for a line that is a JSON object, or `None` if it should be read as text.
+pub(crate) fn tokenize_json(line: &str) -> Option<Vec<Cow<'static, str>>> {
+    let mut fields = parse_object(line)?;
+    let mut message = take_message(&mut fields);
+    for _ in 0..MAX_NESTING {
+        let Some(mut inner) = message.as_deref().and_then(parse_object) else {
+            break;
+        };
+        // Inner fields go first: the app's own level beats the wrapper's.
+        message = take_message(&mut inner);
+        inner.append(&mut fields);
+        fields = inner;
+    }
+
+    let level = take_level(&mut fields).unwrap_or_default();
+    // Sorted, so that the order the logger wrote the fields in doesn't matter.
+    fields.sort_by(|a, b| a.path.cmp(&b.path));
+    let (signals, rest): (Vec<Field>, Vec<Field>) = fields.into_iter().partition(is_error_signal);
+
+    let is_error = !signals.is_empty()
+        || ERROR_LEVELS.contains(&level.to_lowercase().as_str())
+        || message.as_deref().is_some_and(looks_like_error);
+    let head = if is_error && !looks_like_error(&level) {
+        format!("{level}+error")
+    } else {
+        level
+    };
+
+    let mut tokens = Vec::new();
+    if !head.is_empty() {
+        tokens.push(Cow::Owned(head));
+    }
+    if let Some(m) = &message {
+        push_words(m, MAX_MESSAGE_WORDS, &mut tokens);
+    }
+    push_fields(&signals, &mut tokens);
+    if message.is_none() {
+        push_fields(&rest, &mut tokens);
+    }
+    (!tokens.is_empty()).then_some(tokens)
+}
+
+fn parse_object(s: &str) -> Option<Vec<Field>> {
+    let s = s.trim();
+    // Cheap check first: plain-text lines must not pay for JSON support.
+    if !(s.starts_with('{') && s.ends_with('}')) {
+        return None;
+    }
+    let value: Value = serde_json::from_str(s).ok()?;
+    let mut fields = Vec::new();
+    flatten(String::new(), value, &mut fields);
+    Some(fields)
+}
+
+fn flatten(path: String, value: Value, out: &mut Vec<Field>) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map {
+                let mut p = path.clone();
+                if !p.is_empty() {
+                    p.push('.');
+                }
+                p.push_str(&key.to_lowercase());
+                flatten(p, v, out);
+            }
+        }
+        // Items share the array's path: their positions carry no meaning.
+        Value::Array(items) => {
+            for v in items {
+                flatten(path.clone(), v, out);
+            }
+        }
+        value => out.push(Field { path, value }),
+    }
+}
+
+/// Remove and return the first non-blank string among `MESSAGE_FIELDS`.
+fn take_message(fields: &mut Vec<Field>) -> Option<String> {
+    let i = MESSAGE_FIELDS.iter().find_map(|name| {
+        fields.iter().position(|f| {
+            f.path == *name && matches!(&f.value, Value::String(s) if !s.trim().is_empty())
+        })
+    })?;
+    match fields.remove(i).value {
+        Value::String(s) => Some(s),
+        _ => None,
+    }
+}
+
+fn take_level(fields: &mut Vec<Field>) -> Option<String> {
+    let (i, level) = LEVEL_FIELDS.iter().find_map(|name| {
+        fields.iter().enumerate().find_map(|(i, f)| {
+            let level = (f.path == *name).then(|| level_name(&f.value))??;
+            Some((i, level))
+        })
+    })?;
+    fields.remove(i);
+    Some(level)
+}
+
+fn level_name(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        // pino and bunyan. Other numeric scales disagree with each other, so keep the number.
+        Value::Number(n) => Some(match n.as_u64() {
+            Some(10) => "trace".into(),
+            Some(20) => "debug".into(),
+            Some(30) => "info".into(),
+            Some(40) => "warn".into(),
+            Some(50) => "error".into(),
+            Some(60) => "fatal".into(),
+            _ => format!("level={n}"),
+        }),
+        _ => None,
+    }
+}
+
+/// Does this field say that something went wrong, whatever the level claims?
+fn is_error_signal(field: &Field) -> bool {
+    let named_error = || field.path.split('.').any(|key| ERROR_FIELDS.contains(&key));
+    match &field.value {
+        Value::String(s) => looks_like_error(s) || (named_error() && !is_nothing(s)),
+        Value::Bool(b) => *b && (named_error() || looks_like_error(&field.path)),
+        Value::Number(n) => n.as_f64() != Some(0.0) && named_error(),
+        _ => false,
+    }
+}
+
+/// Ways to write "no error" as a string.
+fn is_nothing(s: &str) -> bool {
+    let s = s.trim();
+    ["", "0", "-", "none", "null", "nil", "<nil>", "false", "ok"]
+        .iter()
+        .any(|n| s.eq_ignore_ascii_case(n))
+}
+
+fn push_fields(fields: &[Field], out: &mut Vec<Cow<'static, str>>) {
+    let end = out.len() + MAX_FIELD_WORDS;
+    for f in fields {
+        let room = end.saturating_sub(out.len());
+        match &f.value {
+            Value::Null => {}
+            Value::String(s) => push_words(&format!("{}={s}", f.path), room, out),
+            v => push_words(&format!("{}={v}", f.path), room, out),
+        }
+    }
+}
+
+fn push_words(s: &str, max: usize, out: &mut Vec<Cow<'static, str>>) {
+    out.extend(
+        s.split_whitespace()
+            .take(max)
+            .map(|w| Cow::Owned(mask_token(w).into_owned())),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tokens(line: &str) -> String {
+        tokenize_json(line).expect("a JSON line").join(" ")
+    }
+
+    #[test]
+    fn spacing_and_field_order_do_not_matter() {
+        let expected = "info job <NUM> done";
+        for line in [
+            r#"{"time":"2026-12-04T14:02:11Z","level":"info","msg":"job 7 done","id":7}"#,
+            r#"{"time": "2026-12-04T14:02:11Z", "level": "info", "msg": "job 7 done", "id": 7}"#,
+            r#"  {"msg": "job 8 done", "id": 8, "level": "info"}  "#,
+        ] {
+            assert_eq!(tokens(line), expected, "line {line}");
+        }
+    }
+
+    #[test]
+    fn common_loggers_are_understood() {
+        for (line, expected) in [
+            // pino
+            (r#"{"level":60,"time":1,"msg":"boom"}"#, "fatal boom"),
+            // Rust tracing
+            (
+                r#"{"level":"WARN","fields":{"message":"slow"},"target":"db"}"#,
+                "WARN slow",
+            ),
+            // Elastic Common Schema
+            (r#"{"log":{"level":"debug"},"message":"hi"}"#, "debug hi"),
+            // Google Cloud
+            (r#"{"severity":"INFO","textPayload":"hi"}"#, "INFO hi"),
+            // Serilog
+            (
+                r#"{"@t":"x","@l":"Warning","@mt":"hi {Id}"}"#,
+                "Warning hi {Id}",
+            ),
+            // other numeric scales are left alone
+            (r#"{"level":3,"msg":"hi"}"#, "level=3 hi"),
+            // no level
+            (r#"{"msg":"hi"}"#, "hi"),
+        ] {
+            assert_eq!(tokens(line), expected, "line {line}");
+        }
+    }
+
+    #[test]
+    fn docker_wrapped_json_is_unwrapped() {
+        assert_eq!(
+            tokens(
+                r#"{"log":"{\"level\": \"fatal\", \"msg\": \"worker 3 died\"}\n","stream":"stdout"}"#
+            ),
+            "fatal worker <NUM> died"
+        );
+        assert_eq!(
+            tokens(r#"{"log":"GET /users/3\n","stream":"stdout"}"#),
+            "GET /users/<NUM>"
+        );
+    }
+
+    #[test]
+    fn errors_outside_the_message_are_kept() {
+        for (line, expected) in [
+            (
+                r#"{"level":"info","msg":"done","err":"disk full"}"#,
+                "info+error done err=disk full",
+            ),
+            (
+                r#"{"level":"info","msg":"done","error":{"code":7}}"#,
+                "info+error done error.code=<NUM>",
+            ),
+            (
+                r#"{"level":"info","msg":"done","outcome":"timeout"}"#,
+                "info+error done outcome=timeout",
+            ),
+            (
+                r#"{"level":"info","msg":"done","failed":true}"#,
+                "info+error done failed=true",
+            ),
+            (
+                r#"{"level":"crit","msg":"overheating"}"#,
+                "crit+error overheating",
+            ),
+            (r#"{"msg":"worker panic"}"#, "+error worker panic"),
+        ] {
+            assert_eq!(tokens(line), expected, "line {line}");
+        }
+    }
+
+    #[test]
+    fn empty_error_fields_are_not_errors() {
+        for value in ["null", "false", "0", "\"\"", "\"none\"", "[]", "{}"] {
+            let line = format!(r#"{{"level":"info","msg":"done","error":{value}}}"#);
+            assert_eq!(tokens(&line), "info done", "error={value}");
+        }
+    }
+
+    #[test]
+    fn without_a_message_all_fields_are_used() {
+        assert_eq!(
+            tokens(r#"{"level":"info","path":"/users/8","ms":12,"user":null}"#),
+            "info ms=<NUM> path=/users/<NUM>"
+        );
+    }
+
+    #[test]
+    fn long_values_are_capped() {
+        let words = "word ".repeat(5_000);
+        let line = format!(r#"{{"level":"error","msg":"{words}","stacktrace":"{words}"}}"#);
+        assert_eq!(
+            tokenize_json(&line).unwrap().len(),
+            1 + MAX_MESSAGE_WORDS + MAX_FIELD_WORDS
+        );
+    }
+
+    #[test]
+    fn other_lines_are_read_as_text() {
+        for line in [
+            "INFO started",
+            "{not json}",
+            r#"{"level":"info","msg":"cut o"#,
+            r#"INFO {"a":1}"#,
+            "[1, 2]",
+            "{}",
+            r#"{"a":null}"#,
+        ] {
+            assert!(tokenize_json(line).is_none(), "line {line}");
+        }
+    }
+}
