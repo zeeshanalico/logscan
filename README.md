@@ -32,6 +32,38 @@ cargo build --release
 ./target/release/logscan show app.log <id> -n 10             # drill into one pattern
 ```
 
+## Use it from an AI agent (MCP)
+
+`logscan-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that talks
+over stdio, so an agent can call `summarize` and `show` itself instead of grepping.
+
+```bash
+cargo build --release -p logscan-mcp
+claude mcp add logscan -- "$PWD/target/release/logscan-mcp"   # Claude Code
+```
+
+Most other MCP clients take a JSON entry like this:
+
+```json
+{
+  "mcpServers": {
+    "logscan": { "command": "/absolute/path/to/logscan-mcp" }
+  }
+}
+```
+
+Then ask, for example, *"Summarize /var/log/app.log and show me the rare errors."*
+
+| Tool | Arguments (default) |
+|---|---|
+| `summarize` | `file`, `max_tokens` (2000), `similarity` (0.5), `json` (false) |
+| `show` | `file`, `id`, `count` (5), `similarity` (0.5) |
+
+Arguments mean the same as in the CLI, and pattern ids work in both. Two differences: `file` can't
+be `-`, because stdin carries the protocol, and it must be a regular file. Prefer absolute paths:
+relative ones resolve against the directory the client started the server in. The server only reads
+files, but it can read any file your user account can.
+
 ## How it works
 
 ```
@@ -83,7 +115,7 @@ There is also a criterion benchmark on a different 500k-line input: `cargo bench
 
 ## Roadmap
 
-- [ ] `logscan-mcp`: MCP server (`rmcp`) exposing `summarize` / `show` as tools for AI agents
+- [x] `logscan-mcp`: MCP server (`rmcp`) exposing `summarize` / `show` as tools for AI agents
 - [ ] `diff --since <time>`: patterns that are new or spiking after a deploy
 - [ ] Timestamp parsing and per-pattern rate over time
 - [ ] Memory-mapped input and streaming for multi-GB files
@@ -95,4 +127,5 @@ There is also a criterion benchmark on a different 500k-line input: `cargo bench
 ```
 logscan-core/   library: masking, Drain, summaries (+ criterion benches)
 logscan-cli/    the `logscan` binary
+logscan-mcp/    the `logscan-mcp` binary: MCP server for AI agents
 ```

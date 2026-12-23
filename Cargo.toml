@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["logscan-core", "logscan-cli"]
+members = ["logscan-core", "logscan-cli", "logscan-mcp"]
 
 [workspace.package]
 version = "0.1.0"

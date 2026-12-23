@@ -5,7 +5,10 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use logscan_core::{parse, parse_parallel, render_text, summarize, Config, SummaryOptions};
+use logscan_core::{
+    normalize_id, parse, parse_parallel, render_examples, render_text, summarize, Config,
+    SummaryOptions,
+};
 
 mod generate;
 
@@ -125,18 +128,12 @@ fn main() -> Result<()> {
                 max_examples: count,
                 ..config_with(similarity)?
             };
-            let id = id
-                .trim_matches(|c: char| c == '[' || c == ']')
-                .to_ascii_lowercase();
+            let id = normalize_id(&id);
             let clusters = parse_parallel(&text, &config);
             let Some(c) = clusters.iter().find(|c| c.id() == id) else {
                 bail!("no pattern with id {id}; run `logscan summarize` to list ids");
             };
-            println!("[{}] {}x  {}", id, c.count, c.template_string());
-            println!("first seen at line {}\n", c.first_line);
-            for ex in &c.examples {
-                println!("  {ex}");
-            }
+            print!("{}", render_examples(c));
         }
         Command::Generate { out, lines, seed } => {
             generate::write_sample(&out, lines, seed)

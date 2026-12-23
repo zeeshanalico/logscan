@@ -86,6 +86,14 @@ pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
         )
     });
 
+    // The first pass must skip rare patterns, or they would be listed as frequent and
+    // lose their example line.
+    let common_order: Vec<usize> = by_count
+        .iter()
+        .copied()
+        .filter(|&i| patterns[i].percent >= opts.rare_percent)
+        .collect();
+
     let header_cost = 40;
     let budget = opts.max_tokens.saturating_sub(header_cost);
     let mut used = vec![false; n];
@@ -94,7 +102,7 @@ pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
     let mut rare_idx = Vec::new();
 
     fill(
-        &by_count,
+        &common_order,
         &patterns,
         &mut used,
         &mut frequent_idx,
@@ -167,6 +175,8 @@ fn cost(p: &Pattern, with_example: bool) -> usize {
     chars.div_ceil(4)
 }
 
+/// Take patterns in `order` while they fit within `limit`. One that is too big is skipped,
+/// so it cannot hide smaller ones after it.
 fn fill(
     order: &[usize],
     patterns: &[Pattern],
@@ -182,7 +192,7 @@ fn fill(
         }
         let c = cost(&patterns[i], with_example);
         if *spent + c > limit {
-            break;
+            continue;
         }
         used[i] = true;
         *spent += c;
@@ -267,6 +277,24 @@ pub fn render_text(s: &Summary) -> String {
     out
 }
 
+/// Accept pattern ids the way `render_text` prints them: `[3FA2C91B]` -> `3fa2c91b`.
+pub fn normalize_id(id: &str) -> String {
+    id.trim_matches(|c: char| c == '[' || c == ']')
+        .to_ascii_lowercase()
+}
+
+/// Plain-text rendering of one pattern and its raw example lines.
+pub fn render_examples(c: &Cluster) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let _ = writeln!(out, "[{}] {}x  {}", c.id(), c.count, c.template_string());
+    let _ = writeln!(out, "first seen at line {}\n", c.first_line);
+    for ex in &c.examples {
+        let _ = writeln!(out, "  {ex}");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +328,54 @@ mod tests {
             .unwrap()
             .contains("handler.rs:88"));
         assert!(s.estimated_tokens <= 150);
+    }
+
+    /// 2,000 routine lines, one very long ERROR line, then one short FATAL line.
+    fn log_with_long_error() -> String {
+        let mut text = "t INFO heartbeat ok\n".repeat(2_000);
+        text.push_str("t ERROR query failed:");
+        for _ in 0..2_000 {
+            text.push_str(" column");
+        }
+        text.push_str("\nt FATAL worker panic: index out of range\n");
+        text
+    }
+
+    #[test]
+    fn long_rare_line_does_not_hide_later_errors() {
+        let clusters = parse(&log_with_long_error(), &Config::default());
+        for max_tokens in [150, 2_000] {
+            let s = summarize(
+                &clusters,
+                &SummaryOptions {
+                    max_tokens,
+                    ..Default::default()
+                },
+            );
+
+            assert_eq!(s.frequent.len(), 1, "max_tokens={max_tokens}");
+            assert_eq!(s.rare.len(), 1, "max_tokens={max_tokens}");
+            assert!(s.rare[0].template.contains("FATAL"));
+            assert!(s.rare[0].example.is_some());
+            assert_eq!(s.omitted_patterns, 1);
+            assert!(s.estimated_tokens <= max_tokens);
+        }
+    }
+
+    #[test]
+    fn ids_are_accepted_as_printed() {
+        assert_eq!(normalize_id("[3FA2C91B]"), "3fa2c91b");
+        assert_eq!(normalize_id("3fa2c91b"), "3fa2c91b");
+    }
+
+    #[test]
+    fn examples_are_rendered_raw() {
+        let clusters = parse("INFO job 1 done\nINFO job 2 done\n", &Config::default());
+        let id = clusters[0].id();
+        assert_eq!(
+            render_examples(&clusters[0]),
+            format!("[{id}] 2x  INFO job <NUM> done\nfirst seen at line 1\n\n  INFO job 1 done\n  INFO job 2 done\n")
+        );
     }
 
     #[test]
