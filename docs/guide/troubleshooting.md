@@ -1,0 +1,98 @@
+---
+title: logscan troubleshooting
+order: 9
+---
+# logscan troubleshooting
+
+This page lists the problems you are most likely to meet with logscan, by the message or symptom you see, and how to fix each one.
+
+## `logscan: command not found`
+
+Cargo's folder isn't on your PATH. Open a new terminal first. If that doesn't help on Linux or macOS, run `. "$HOME/.cargo/env"`. On Windows, add `%USERPROFILE%\.cargo\bin` to your PATH. Also check that you installed `logscan-cli`: `logscan-core` is a library and has no command.
+
+## `cargo install` fails to compile
+
+Check `cargo --version`. `logscan-cli` 0.1.0 needs Rust 1.87 or newer, and `logscan-mcp` needs 1.88. An older version stops with an error such as ``use of unstable library feature `unsigned_is_multiple_of` ``. Run `rustup update`, then try again.
+
+## `no pattern with id ...`
+
+```console
+$ logscan show OpenSSH_2k.log b8ac4d22
+Error: no pattern with id b8ac4d22; run `logscan summarize` to list ids
+```
+
+This id came from `summarize --similarity 0.7`, and `show` was run without it. Use the same `--similarity` in both commands.
+
+It also happens when the log has grown since the summary, because new lines can change a pattern and its id. Copy the log first and work on the copy.
+
+## Patterns are full of `<*>`
+
+Different messages were grouped together. Use `--similarity 0.7`, or remove the prefix that every line shares. [Find errors in a real log](find-errors-in-a-log.md) shows both.
+
+## A line I know is in the log is missing from the summary
+
+There are two likely reasons:
+
+- **It didn't fit.** If the summary ends with "more patterns omitted", raise `--max-tokens`.
+- **It was grouped with similar lines.** Look for a pattern with `<*>` where the lines differ, and use a higher `--similarity`.
+
+## There is no "Rare" section
+
+A pattern counts as rare when it makes up less than 0.1% of the log. In a log of 1,000 lines or fewer, even a single line is more than that, so every pattern is listed under "Most frequent". Look for `!!` and for low counts at the end of the list.
+
+## The same message appears several times
+
+Lines are grouped only if their first two words match and they have the same number of words. If lines start with a weekday, such as Apache's `[Sun Dec 04 ...]`, each day gets its own pattern. Cut the date off first. This is the Apache log from the [options page](options.md#choosing-a-similarity), which goes from 12 patterns to 6:
+
+```console
+$ sed -E 's/^\[[^]]*\] //' Apache_2k.log | logscan summarize -
+2,000 lines -> 6 patterns (showing 6, ~167 tokens)
+
+Most frequent:
+  [5d578a2a]         836x  41.8%  [notice] <ID>() Found child <NUM> in scoreboard slot <NUM>
+  [ca3849f9]         569x  28.4%  [notice] workerEnv.init() ok /etc/httpd/conf/<ID>
+  [81b1b6b8]         539x  26.9%  !! [error] mod_jk child workerEnv in error state <NUM>
+  [77815213]          32x   1.6%  !! [error] [client <IP>] Directory index forbidden by rule: /var/www/html/
+  [b53cb256]          12x   0.6%  !! [error] <ID>() Can't find child <NUM> in scoreboard
+  [99d29921]          12x   0.6%  !! [error] mod_jk child init <NUM> <NUM>
+
+Drill down: logscan show - <id>
+```
+
+## Stack traces are split up
+
+logscan treats every line separately, so each line of a stack trace becomes its own pattern. The line with the exception name is usually marked `!!`. To see the whole trace, take the "first at line" number and print the lines around it with `sed -n '100,140p' app.log`.
+
+## Patterns look empty or have strange gaps between letters
+
+The file is probably UTF-16, which is common for files saved by Windows tools. Convert it:
+
+```bash
+iconv -f UTF-16 -t UTF-8 app.log > app-utf8.log
+```
+
+On Windows, see [Save command output as UTF-8](windows.md#save-command-output-as-utf-8).
+
+## It uses too much memory or gets killed
+
+logscan loads the whole file. Summarize part of it instead:
+
+```bash
+tail -n 2000000 huge.log | logscan summarize -
+```
+
+## It hangs with `-`
+
+logscan is waiting for the input to end. Check that something is piped into it, and that the command isn't following a live log, as `tail -f` and `docker logs -f` do.
+
+## My AI agent can't see the tools
+
+1. Run `claude mcp list`, or open your client's MCP settings, and check that logscan is connected.
+2. If it isn't, use the full path of `logscan-mcp` in the settings. Apps that you start from an icon often have a different PATH from your terminal.
+3. Restart the client after changing its settings.
+
+Running `logscan-mcp` by itself in a terminal prints nothing. That is normal, because it waits for a client to talk to it.
+
+## Something else
+
+[Open an issue](https://github.com/zeeshanalico/logscan/issues) with the output of `logscan --version`, the command you ran, and a few log lines with private details removed.

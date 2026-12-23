@@ -8,19 +8,21 @@ line into a *pattern*, then prints a summary that fits a token budget and always
 lines where incidents hide.
 
 ```text
-$ logscan summarize app.log --max-tokens 600
-1,000,000 lines -> 9 patterns (showing 9, ~420 tokens)
+$ logscan summarize app.log
+1,000,000 lines -> 9 patterns (showing 9, ~310 tokens)
 
 Most frequent:
-  [1c9e04a2]     699,812x  70.0%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
+  [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
   ...
 
 Rare (possible anomalies):
-  [7b31f0de]           3x  first at line 641,207  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
-      e.g. 2026-12-04T15:14:48.449Z FATAL worker panic: index out of range at src/handler.rs:88
   ...
+  [fd02fdbe]           3x  first at line 609,836  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
+      e.g. 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
 ```
-*(Illustrative output. Run the commands below to get real numbers.)*
+
+**[Read the user guide](docs/guide/README.md)** to analyze a large log file, find errors in a real one,
+reduce log tokens for Claude or ChatGPT, connect an AI agent, or look up an option.
 
 ## Install
 
@@ -158,4 +160,5 @@ There is also a criterion benchmark on a different 500k-line input: `cargo bench
 logscan-core/   library: masking, Drain, summaries (+ criterion benches)
 logscan-cli/    the `logscan` binary
 logscan-mcp/    the `logscan-mcp` binary: MCP server for AI agents
+docs/guide/     user guide
 ```
