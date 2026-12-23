@@ -1,4 +1,4 @@
-//! MCP server exposing `summarize` and `show` as tools over stdio.
+//! MCP server exposing `summarize`, `diff` and `show` as tools over stdio.
 //!
 //! Stdout carries the protocol, so nothing else may be printed there.
 
@@ -6,8 +6,8 @@ use std::fs;
 
 use anyhow::{bail, Context, Result};
 use logscan_core::{
-    decode, normalize_id, parse_parallel, render_examples, render_text, summarize, Config,
-    SummaryOptions,
+    compare, decode, examples_since, normalize_id, parse_parallel, render_comparison,
+    render_examples, render_text, summarize, summarize_with_times, Config, SummaryOptions,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -21,7 +21,8 @@ use serde::Deserialize;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const INSTRUCTIONS: &str = "Compress large log files into a few patterns. Call `summarize` first \
-    instead of reading or grepping a big log, then `show` with a pattern id to see raw lines.";
+    instead of reading or grepping a big log, then `show` with a pattern id to see raw lines. If \
+    something broke after a known time, such as a deploy, call `diff` to see what changed.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +38,30 @@ struct SummarizeArgs {
     /// Return JSON instead of text. JSON is larger than max_tokens suggests.
     #[serde(default)]
     json: bool,
+    /// Read the timestamps, and show when each pattern first and last appeared and its number of
+    /// lines over time. Use it to see when a problem started or stopped.
+    #[serde(default)]
+    times: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DiffArgs {
+    /// Path of the log file to read. Prefer an absolute path.
+    file: String,
+    /// The time to compare before and after, e.g. "2026-12-04 15:10", "Dec 4 15:10" or "15:10".
+    /// Without a zone such as Z or +02:00, it is read in the log's own time zone, which may
+    /// differ from the user's.
+    since: String,
+    /// Approximate maximum size of the result, in LLM tokens.
+    #[serde(default = "default_max_tokens")]
+    max_tokens: usize,
+    /// How similar lines must be to share a pattern (0.0-1.0).
+    #[serde(default = "default_similarity")]
+    similarity: f64,
+    /// Return JSON instead of text. JSON is larger than max_tokens suggests.
+    #[serde(default)]
+    json: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -44,12 +69,15 @@ struct SummarizeArgs {
 struct ShowArgs {
     /// Path of the log file to read. Prefer an absolute path.
     file: String,
-    /// Pattern id printed by `summarize`, e.g. 3fa2c91b.
+    /// Pattern id printed by `summarize` or `diff`, e.g. 3fa2c91b.
     id: String,
     /// Number of example lines.
     #[serde(default = "default_count")]
     count: usize,
-    /// Must match the value used with `summarize`.
+    /// Show only lines since this time, written like for `diff`.
+    #[serde(default)]
+    since: Option<String>,
+    /// Must match the value used with `summarize` or `diff`.
     #[serde(default = "default_similarity")]
     similarity: f64,
 }
@@ -84,7 +112,18 @@ impl LogscanServer {
     }
 
     #[tool(
-        description = "Show the first raw log lines that match one pattern id from `summarize`.",
+        description = "Compare a log file before and after a time, such as a deploy or the start \
+            of an incident. Returns the patterns that are new or clearly more common since then, \
+            errors first, with an example line. The log needs timestamps.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn diff(&self, Parameters(args): Parameters<DiffArgs>) -> Result<String, String> {
+        run_blocking(move || run_diff(&args)).await
+    }
+
+    #[tool(
+        description = "Show the first raw log lines that match one pattern id from `summarize` \
+            or `diff`.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn show(&self, Parameters(args): Parameters<ShowArgs>) -> Result<String, String> {
@@ -124,19 +163,38 @@ async fn run_blocking(
 fn run_summarize(args: &SummarizeArgs) -> Result<String> {
     let config = config_with(args.similarity)?;
     let text = read_log(&args.file)?;
-    let summary = summarize(
-        &parse_parallel(&text, &config),
-        &SummaryOptions {
-            max_tokens: args.max_tokens,
-            ..Default::default()
-        },
-    );
+    let opts = SummaryOptions {
+        max_tokens: args.max_tokens,
+        ..Default::default()
+    };
+    let summary = if args.times {
+        summarize_with_times(&text, &config, &opts)?
+    } else {
+        summarize(&parse_parallel(&text, &config), &opts)
+    };
     if args.json {
         return Ok(serde_json::to_string_pretty(&summary)?);
     }
     Ok(format!(
         "{}\nDrill down: call `show` with this file and a pattern id",
         render_text(&summary)
+    ))
+}
+
+fn run_diff(args: &DiffArgs) -> Result<String> {
+    let config = config_with(args.similarity)?;
+    let text = read_log(&args.file)?;
+    let opts = SummaryOptions {
+        max_tokens: args.max_tokens,
+        ..Default::default()
+    };
+    let comparison = compare(&text, &args.since, &config, &opts)?;
+    if args.json {
+        return Ok(serde_json::to_string_pretty(&comparison)?);
+    }
+    Ok(format!(
+        "{}\nDrill down: call `show` with this file, a pattern id and the same `since`",
+        render_comparison(&comparison)
     ))
 }
 
@@ -147,11 +205,14 @@ fn run_show(args: &ShowArgs) -> Result<String> {
     };
     let text = read_log(&args.file)?;
     let id = normalize_id(&args.id);
-    let clusters = parse_parallel(&text, &config);
-    let Some(cluster) = clusters.iter().find(|c| c.id() == id) else {
-        bail!("no pattern with id {id}; call `summarize` to list ids");
+    let examples = match &args.since {
+        Some(since) => examples_since(&text, &id, since, &config)?,
+        None => parse_parallel(&text, &config)
+            .iter()
+            .find(|c| c.id() == id)
+            .map(render_examples),
     };
-    Ok(render_examples(cluster))
+    examples.with_context(|| format!("no pattern with id {id}; call `summarize` to list ids"))
 }
 
 fn config_with(similarity: f64) -> Result<Config> {

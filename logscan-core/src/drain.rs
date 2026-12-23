@@ -28,6 +28,7 @@ use crate::fnv::Fnv;
 use crate::header::Header;
 use crate::json::tokenize_json;
 use crate::mask::tokenize;
+use crate::timeline::{Slots, Tally, Timeline};
 
 /// Placeholder for template positions that vary between lines.
 pub const WILDCARD: &str = "<*>";
@@ -64,6 +65,8 @@ pub struct Cluster {
     pub first_line: usize,
     /// The first few raw lines that matched.
     pub examples: Vec<String>,
+    /// When the lines were written, if that was asked for.
+    pub(crate) tally: Option<Tally>,
 }
 
 impl Cluster {
@@ -118,10 +121,32 @@ impl Drain {
         self.add_tokens(&tokens, 1, line_no, &[line]);
     }
 
+    /// Like [`Drain::add_line`], and also count the line in its slot of time.
+    fn add_timed_line(&mut self, line: &str, line_no: usize, times: Times) {
+        let tokens = tokenize_json(line).unwrap_or_else(|| tokenize(line));
+        if tokens.is_empty() {
+            return;
+        }
+        let moment = times.timeline.moment(line_no - 1);
+        let slot = times.slots.of(moment);
+        let examples: &[&str] = if slot >= times.slots.examples_from {
+            &[line]
+        } else {
+            &[]
+        };
+        self.add_tokens(&tokens, 1, line_no, examples)
+            .get_or_insert_with(|| Tally::new(moment, times.slots.len()))
+            .add(moment, slot);
+    }
+
     /// Merge a template produced by another `Drain` (used by [`parse_parallel`]).
     pub fn add_cluster(&mut self, c: Cluster) {
         let examples: Vec<&str> = c.examples.iter().map(String::as_str).collect();
-        self.add_tokens(&c.template, c.count, c.first_line, &examples);
+        let tally = self.add_tokens(&c.template, c.count, c.first_line, &examples);
+        match (tally, c.tally) {
+            (Some(tally), Some(more)) => tally.merge(&more),
+            (tally, more) => *tally = tally.take().or(more),
+        }
     }
 
     /// Finish and return clusters, most frequent first.
@@ -131,13 +156,14 @@ impl Drain {
         self.clusters
     }
 
+    /// Returns the tally of the cluster that the tokens joined, for the caller to update.
     fn add_tokens<T: AsRef<str>>(
         &mut self,
         tokens: &[T],
         count: u64,
         first_line: usize,
         examples: &[&str],
-    ) {
+    ) -> &mut Option<Tally> {
         let skip = self.header.skip(tokens);
         let key = group_key(tokens, &self.header, skip, self.config.prefix_depth);
         let Drain {
@@ -161,7 +187,7 @@ impl Drain {
             }
         }
 
-        match best {
+        let idx = match best {
             Some((idx, _)) => {
                 let c = &mut clusters[idx];
                 for (slot, tok) in c.template.iter_mut().zip(tokens) {
@@ -178,6 +204,7 @@ impl Drain {
                     }
                     c.examples.push((*ex).to_string());
                 }
+                idx
             }
             None => {
                 bucket.push(clusters.len());
@@ -196,9 +223,12 @@ impl Drain {
                         .take(config.max_examples)
                         .map(|s| (*s).to_string())
                         .collect(),
+                    tally: None,
                 });
+                clusters.len() - 1
             }
-        }
+        };
+        &mut clusters[idx].tally
     }
 }
 
@@ -240,8 +270,33 @@ pub fn parse(text: &str, config: &Config) -> Vec<Cluster> {
 /// Parse using all CPU cores (see the module docs for how chunks are merged).
 pub fn parse_parallel(text: &str, config: &Config) -> Vec<Cluster> {
     let lines: Vec<&str> = text.lines().collect();
+    parse_chunks(&lines, config, |drain, line, line_no| {
+        drain.add_line(line, line_no);
+    })
+}
+
+/// Where to look up the time of a line, and how to count it.
+#[derive(Clone, Copy)]
+pub(crate) struct Times<'a> {
+    pub timeline: &'a Timeline,
+    pub slots: &'a Slots,
+}
+
+/// Like [`parse_parallel`], with a [`Tally`] for every cluster. The timeline must come from the
+/// same lines.
+pub(crate) fn parse_timed(lines: &[&str], config: &Config, times: Times) -> Vec<Cluster> {
+    parse_chunks(lines, config, |drain, line, line_no| {
+        drain.add_timed_line(line, line_no, times);
+    })
+}
+
+fn parse_chunks(
+    lines: &[&str],
+    config: &Config,
+    add_line: impl Fn(&mut Drain, &str, usize) + Sync,
+) -> Vec<Cluster> {
     let chunk = config.chunk_lines.max(1);
-    let header = Arc::new(Header::detect(&lines, config.prefix_depth));
+    let header = Arc::new(Header::detect(lines, config.prefix_depth));
 
     let partials: Vec<Vec<Cluster>> = lines
         .par_chunks(chunk)
@@ -249,7 +304,7 @@ pub fn parse_parallel(text: &str, config: &Config) -> Vec<Cluster> {
         .map(|(ci, chunk_lines)| {
             let mut drain = Drain::with_header(config.clone(), header.clone());
             for (i, line) in chunk_lines.iter().enumerate() {
-                drain.add_line(line, ci * chunk + i + 1);
+                add_line(&mut drain, line, ci * chunk + i + 1);
             }
             drain.into_clusters()
         })

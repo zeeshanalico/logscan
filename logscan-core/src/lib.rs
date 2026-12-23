@@ -14,20 +14,29 @@
 //!    running independent chunks in parallel with rayon and merging the results.
 //! 3. [`summary`]: pick the patterns that matter most and fit them into a token budget,
 //!    so the output can be handed to an AI agent with a limited context window.
+//!
+//! [`summarize_with_times`] also reads the timestamps, and shows when each pattern was written.
+//! [`compare`] uses them to find the patterns that are new or more common since a given time.
 
+mod compare;
 mod decode;
 pub mod drain;
 mod fnv;
 mod header;
 mod json;
 pub mod mask;
+mod stamp;
 pub mod summary;
+mod timeline;
 
+pub use compare::{compare, examples_since, render_comparison, Change, Comparison, Period};
 pub use decode::decode;
 pub use drain::{parse, parse_parallel, Cluster, Config, Drain, WILDCARD};
 pub use summary::{
-    normalize_id, render_examples, render_text, summarize, Pattern, Summary, SummaryOptions,
+    normalize_id, render_examples, render_text, summarize, summarize_with_times, LogTimes, Pattern,
+    PatternTimes, Summary, SummaryOptions,
 };
+pub use timeline::TimeError;
 
 /// Compiles and runs the README example as a doc test.
 #[cfg(doctest)]

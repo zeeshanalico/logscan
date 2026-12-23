@@ -6,8 +6,8 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use logscan_core::{
-    decode, normalize_id, parse, parse_parallel, render_examples, render_text, summarize, Config,
-    SummaryOptions,
+    compare, decode, examples_since, normalize_id, parse, parse_parallel, render_comparison,
+    render_examples, render_text, summarize, summarize_with_times, Config, SummaryOptions,
 };
 
 mod generate;
@@ -41,17 +41,37 @@ enum Command {
         /// Print JSON instead of text
         #[arg(long)]
         json: bool,
+        /// Read the timestamps, and show when each pattern was written and how often
+        #[arg(long)]
+        times: bool,
         /// How similar lines must be to share a pattern (0.0-1.0)
         #[arg(long, default_value_t = 0.5)]
         similarity: f64,
         /// Use one thread instead of all cores (for comparison)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "times")]
         sequential: bool,
         /// Print timing information to stderr
         #[arg(long)]
         stats: bool,
     },
-    /// Show raw example lines for one pattern id printed by `summarize`
+    /// Find the patterns that are new or more common since a time, such as a deploy
+    Diff {
+        /// Log file to read ("-" for stdin)
+        file: PathBuf,
+        /// The time, in the log's own time zone, e.g. "2026-12-04 15:10", "Dec 4 15:10" or 15:10
+        #[arg(long, value_name = "TIME")]
+        since: String,
+        /// Approximate maximum size of the output, in LLM tokens
+        #[arg(long, default_value_t = 2_000)]
+        max_tokens: usize,
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+        /// How similar lines must be to share a pattern (0.0-1.0)
+        #[arg(long, default_value_t = 0.5)]
+        similarity: f64,
+    },
+    /// Show raw example lines for one pattern id printed by `summarize` or `diff`
     Show {
         /// Log file to read ("-" for stdin)
         file: PathBuf,
@@ -60,7 +80,10 @@ enum Command {
         /// Number of example lines
         #[arg(short = 'n', long, default_value_t = 5)]
         count: usize,
-        /// Must match the value used with `summarize`
+        /// Show only lines since this time, written like for `diff`
+        #[arg(long, value_name = "TIME")]
+        since: Option<String>,
+        /// Must match the value used with `summarize` or `diff`
         #[arg(long, default_value_t = 0.5)]
         similarity: f64,
     },
@@ -83,6 +106,7 @@ fn main() -> Result<()> {
             file,
             max_tokens,
             json,
+            times,
             similarity,
             sequential,
             stats,
@@ -90,21 +114,22 @@ fn main() -> Result<()> {
             let text = read_input(&file)?;
             let config = config_with(similarity)?;
 
+            let opts = SummaryOptions {
+                max_tokens,
+                ..Default::default()
+            };
+
             let start = Instant::now();
-            let clusters = if sequential {
-                parse(&text, &config)
+            let summary = if times {
+                summarize_with_times(&text, &config, &opts)
+                    .with_context(|| format!("reading the times in {}", file.display()))?
+            } else if sequential {
+                summarize(&parse(&text, &config), &opts)
             } else {
-                parse_parallel(&text, &config)
+                summarize(&parse_parallel(&text, &config), &opts)
             };
             let elapsed = start.elapsed();
 
-            let summary = summarize(
-                &clusters,
-                &SummaryOptions {
-                    max_tokens,
-                    ..Default::default()
-                },
-            );
             if json {
                 print_out(&format!("{}\n", serde_json::to_string_pretty(&summary)?))?;
             } else {
@@ -126,10 +151,36 @@ fn main() -> Result<()> {
                 );
             }
         }
+        Command::Diff {
+            file,
+            since,
+            max_tokens,
+            json,
+            similarity,
+        } => {
+            let text = read_input(&file)?;
+            let opts = SummaryOptions {
+                max_tokens,
+                ..Default::default()
+            };
+            let comparison = compare(&text, &since, &config_with(similarity)?, &opts)
+                .with_context(|| format!("comparing {}", file.display()))?;
+            if json {
+                print_out(&format!("{}\n", serde_json::to_string_pretty(&comparison)?))?;
+            } else {
+                print_out(&format!(
+                    "{}\nDrill down: logscan show {} <id> --since {}\n",
+                    render_comparison(&comparison),
+                    quote::for_shell(&file.to_string_lossy()),
+                    quote::for_shell(&since)
+                ))?;
+            }
+        }
         Command::Show {
             file,
             id,
             count,
+            since,
             similarity,
         } => {
             let text = read_input(&file)?;
@@ -138,11 +189,18 @@ fn main() -> Result<()> {
                 ..config_with(similarity)?
             };
             let id = normalize_id(&id);
-            let clusters = parse_parallel(&text, &config);
-            let Some(c) = clusters.iter().find(|c| c.id() == id) else {
+            let examples = match since {
+                Some(since) => examples_since(&text, &id, &since, &config)
+                    .with_context(|| format!("comparing {}", file.display()))?,
+                None => parse_parallel(&text, &config)
+                    .iter()
+                    .find(|c| c.id() == id)
+                    .map(render_examples),
+            };
+            let Some(examples) = examples else {
                 bail!("no pattern with id {id}; run `logscan summarize` to list ids");
             };
-            print_out(&render_examples(c))?;
+            print_out(&examples)?;
         }
         Command::Generate { out, lines, seed } => {
             generate::write_sample(&out, lines, seed)

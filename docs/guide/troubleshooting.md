@@ -28,6 +28,14 @@ It also happens in two other cases:
 - **The log has grown since the summary.** New lines can change a pattern and its id. Copy the log first and work on the copy.
 - **The id came from an older version of logscan.** Run `summarize` again.
 
+## `no timestamps found in this log`
+
+`diff` and `summarize --times` need a timestamp near the start of the lines, in one of [these formats](what-changed-since-a-deploy.md#which-timestamps-are-read). `summarize` without `--times` works on any log.
+
+## `nothing to compare: ...`
+
+The time you gave to `diff` is before the first line or after the last line of the log. The message shows where the log starts or ends. Check that you used [the log's time zone](what-changed-since-a-deploy.md#give-the-time-as-the-log-shows-it).
+
 ## Patterns are full of `<*>`
 
 Different messages were grouped together. Check `logscan --version` first: 0.1.0 did this on logs where every line starts with a long prefix, such as syslog. Version 0.1.1 ignores the prefix, so [update](install.md#update-or-remove-it) if you have 0.1.0.

@@ -20,8 +20,9 @@ Most other MCP clients take a JSON entry like this:
 
 | Tool | Arguments (default) |
 |---|---|
-| `summarize` | `file`, `max_tokens` (2000), `similarity` (0.5), `json` (false) |
-| `show` | `file`, `id`, `count` (5), `similarity` (0.5) |
+| `summarize` | `file`, `max_tokens` (2000), `similarity` (0.5), `json` (false), `times` (false) |
+| `diff` | `file`, `since`, `max_tokens` (2000), `similarity` (0.5), `json` (false) |
+| `show` | `file`, `id`, `count` (5), `since` (none), `similarity` (0.5) |
 
 The [setup guide](https://github.com/zeeshanalico/logscan/blob/main/docs/guide/claude-code-mcp.md) has more on connecting a client and helping the agent use the
 tools well.

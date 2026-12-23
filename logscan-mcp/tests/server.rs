@@ -46,12 +46,12 @@ fn text(result: &CallToolResult) -> &str {
 }
 
 #[tokio::test]
-async fn lists_both_tools() {
+async fn lists_all_tools() {
     let client = connect().await;
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     names.sort();
-    assert_eq!(names, ["show", "summarize"]);
+    assert_eq!(names, ["diff", "show", "summarize"]);
     client.cancel().await.unwrap();
 }
 
@@ -128,6 +128,37 @@ async fn show_returns_the_requested_number_of_lines() {
             .count();
         assert_eq!(examples, expected);
     }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn diff_and_times_read_the_timestamps() {
+    let mut log = NamedTempFile::new().unwrap();
+    for minute in 0..60 {
+        writeln!(log, "2026-12-04T15:{minute:02}:00Z INFO job done").unwrap();
+    }
+    writeln!(log, "2026-12-04T15:59:30Z FATAL worker panic now").unwrap();
+    let client = connect().await;
+
+    let args = json!({ "file": log.path(), "times": true });
+    let result = call(&client, "summarize", args).await;
+    assert!(text(&result).contains("FATAL worker panic now\n      at 15:59:30\n"));
+
+    let args = json!({ "file": log.path(), "since": "15:30", "json": true });
+    let result = call(&client, "diff", args).await;
+    let diff: Value = serde_json::from_str(text(&result)).unwrap();
+    assert_eq!(diff["new"].as_array().unwrap().len(), 1);
+    assert_eq!(diff["more_common"].as_array().unwrap().len(), 0);
+
+    let id = &diff["new"][0]["id"];
+    let args = json!({ "file": log.path(), "id": id, "since": "15:30" });
+    let result = call(&client, "show", args).await;
+    assert!(text(&result).contains("1x since 2026-12-04 15:30:00Z, 0x before"));
+
+    let args = json!({ "file": log.path(), "since": "teatime" });
+    let result = call(&client, "diff", args).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(text(&result).contains("can't read \"teatime\" as a time"));
     client.cancel().await.unwrap();
 }
 

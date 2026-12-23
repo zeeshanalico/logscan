@@ -5,8 +5,9 @@ description: Find out from log files why an app crashed, failed, slowed down or 
 
 # Analyze logs with logscan
 
-The logscan server has two tools. `summarize` groups every line of a log file into patterns and
+The logscan server has these tools. `summarize` groups every line of a log file into patterns and
 returns a short summary that keeps rare lines visible. `show` prints raw lines for one pattern.
+Newer versions also have `diff`, which compares a log before and after a time.
 Prefer them to `grep` on a big log, because `grep` only finds errors you already know to look for.
 
 ## 1. Find the log
@@ -38,6 +39,12 @@ Call `summarize` with the absolute path. In the result:
 If patterns were left out of the summary, raise `max_tokens`. If one pattern mixes unrelated
 messages, raise `similarity` (default 0.5), and pass the same value to `show`.
 
+If `summarize` has a `times` argument, set it to see when each pattern started and stopped.
+
+If the problem began after a known time, such as a deploy, and there is a `diff` tool, call it with that
+time as `since`. It lists what is new or more common, errors first. The time is read on the log's own
+clock, often UTC, so convert the user's local time first and check the `Since:` line of the result.
+
 ## 3. Drill down
 
 1. Call `show` with the pattern's id to see raw lines with their real values and timestamps.
@@ -47,8 +54,8 @@ messages, raise `similarity` (default 0.5), and pass the same value to `show`.
    thousand timeouts can follow from one refused connection.
 4. If the project's source is available, open the file and line that the error names.
 
-`show` returns the first matching lines, not the latest. For a problem at a known time, check that the
-timestamps fit. If the log covers many days, cut out the relevant part to a temporary file and
+`show` returns the first matching lines, not the latest. For a problem at a known time, pass `since` if
+`show` has it, and check that the timestamps fit. If the log covers many days, cut out the relevant part to a temporary file and
 summarize that.
 
 ## 4. Answer

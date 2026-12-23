@@ -74,3 +74,71 @@ fn closed_output_pipe_is_not_an_error() {
         assert_eq!(stderr, "", "{args:?}");
     }
 }
+
+#[test]
+fn diff_and_show_find_what_a_deploy_broke() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("app.log");
+    let mut log = String::new();
+    for minute in 0..60 {
+        log.push_str(&format!("2026-12-04 15:{minute:02}:00,123 INFO job done\n"));
+        if minute == 0 || minute >= 40 {
+            log.push_str(&format!("2026-12-04 15:{minute:02}:01,047 ERROR lost\n"));
+        }
+        if minute == 41 {
+            log.push_str("2026-12-04 15:41:02,000 FATAL worker panic now\n");
+        }
+    }
+    fs::write(&file, log).unwrap();
+    let run = |args: &[&str]| {
+        let output = logscan().args(args).current_dir(&dir).output().unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    let (ok, text, _) = run(&["diff", "app.log", "--since", "15:40"]);
+    assert!(ok);
+    let new = text.find("FATAL worker panic").unwrap();
+    let more_common = text.find("ERROR lost").unwrap();
+    assert!(new < more_common, "{text}");
+    assert!(!text.contains("job done"), "{text}");
+    assert!(
+        text.ends_with("Drill down: logscan show app.log <id> --since 15:40\n"),
+        "{text}"
+    );
+
+    let (_, json, _) = run(&["diff", "app.log", "--since", "15:40", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let lost = &json["more_common"][0];
+    assert_eq!((&lost["before"], &lost["after"]), (&1.into(), &20.into()));
+    let id = lost["id"].as_str().unwrap();
+    let (_, text, _) = run(&["show", "app.log", id, "--since", "15:40", "-n", "1"]);
+    assert!(
+        text.ends_with("\n\n  2026-12-04 15:40:01,047 ERROR lost\n"),
+        "{text}"
+    );
+
+    let (ok, _, error) = run(&["diff", "app.log", "--since", "18:00"]);
+    assert!(!ok);
+    assert!(
+        error.contains("the log ends at 2026-12-04 15:59:01, before"),
+        "{error}"
+    );
+}
+
+#[test]
+fn times_need_timestamps() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("app.log"), "INFO started\n").unwrap();
+    let output = logscan()
+        .current_dir(&dir)
+        .args(["summarize", "app.log", "--times"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("no timestamps found"), "{error}");
+}

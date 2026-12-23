@@ -56,12 +56,13 @@ cargo build --release
 ./target/release/logscan summarize app.log --stats
 ./target/release/logscan summarize app.log --json            # structured output for tools/agents
 ./target/release/logscan show app.log <id> -n 10             # drill into one pattern
+./target/release/logscan diff app.log --since 15:10          # what is new or more common since 15:10
 ```
 
 ## Use it from an AI agent (MCP)
 
 `logscan-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that talks
-over stdio, so an agent can call `summarize` and `show` itself instead of grepping.
+over stdio, so an agent can call `summarize`, `diff` and `show` itself instead of grepping.
 
 ```bash
 cargo build --release -p logscan-mcp
@@ -90,8 +91,9 @@ Then ask, for example, *"Summarize /var/log/app.log and show me the rare errors.
 
 | Tool | Arguments (default) |
 |---|---|
-| `summarize` | `file`, `max_tokens` (2000), `similarity` (0.5), `json` (false) |
-| `show` | `file`, `id`, `count` (5), `similarity` (0.5) |
+| `summarize` | `file`, `max_tokens` (2000), `similarity` (0.5), `json` (false), `times` (false) |
+| `diff` | `file`, `since`, `max_tokens` (2000), `similarity` (0.5), `json` (false) |
+| `show` | `file`, `id`, `count` (5), `since` (none), `similarity` (0.5) |
 
 Arguments mean the same as in the CLI, and pattern ids work in both. Two differences: `file` can't
 be `-`, because stdin carries the protocol, and it must be a regular file. Prefer absolute paths:
@@ -121,6 +123,18 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
 4. **Token budget** ([`summary.rs`](logscan-core/src/summary.rs)): half the budget goes to the
    most frequent patterns, the rest to rare ones (error-like first) with an example line.
 
+## What changed since a deploy
+
+`logscan diff app.log --since 15:10` compares the log before and after a time and lists the patterns that
+are new or clearly more common, errors first. `summarize --times` shows when each pattern was written and
+its lines over time. [The guide](docs/guide/what-changed-since-a-deploy.md) has examples and the timestamp
+formats that are read.
+
+Timestamps are read only for these two options and `show --since`
+([`stamp.rs`](logscan-core/src/stamp.rs), [`timeline.rs`](logscan-core/src/timeline.rs)). Each pattern
+then counts its lines per slot of time while the log is parsed, so ids are the same as in a plain summary
+([`compare.rs`](logscan-core/src/compare.rs)).
+
 ## JSON logs
 
 JSON lines are detected automatically, line by line, so mixed files work too. They are grouped by
@@ -147,6 +161,8 @@ level and message, whatever the spacing or field order:
 - **Stable pattern ids** use FNV-1a rather than `std`'s `DefaultHasher`, whose output can change
   between Rust versions. The id from `summarize` must still work in a later `show`.
 - **Invalid UTF-8** is replaced rather than rejected, because real logs contain binary junk.
+- **Times are read as the log wrote them.** A log that doesn't state its time zone is never converted, and
+  a time without a zone means the log's own clock, so a command gives the same result on every machine.
 - **UTF-16** is recognized by its byte order mark, because Windows PowerShell 5.1 writes it for `>`.
 
 ## Benchmarks
@@ -175,8 +191,8 @@ There is also a criterion benchmark on a different 500k-line input: `cargo bench
 ## Roadmap
 
 - [x] `logscan-mcp`: MCP server (`rmcp`) exposing `summarize` / `show` as tools for AI agents
-- [ ] `diff --since <time>`: patterns that are new or spiking after a deploy
-- [ ] Timestamp parsing and per-pattern rate over time
+- [x] `diff --since <time>`: patterns that are new or spiking after a deploy
+- [x] Timestamp parsing and per-pattern rate over time
 - [ ] Memory-mapped input and streaming for multi-GB files
 - [x] Auto-detect JSON logs and group by level and message
 - [x] GitHub Actions CI: fmt, clippy, test
