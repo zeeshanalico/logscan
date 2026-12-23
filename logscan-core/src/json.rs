@@ -24,6 +24,7 @@ use std::borrow::Cow;
 use serde_json::Value;
 
 use crate::mask::mask_token;
+use crate::stamp::{self, Stamp};
 use crate::summary::looks_like_error;
 
 /// Fields that hold the level, best first. Names are compared in lowercase.
@@ -57,6 +58,23 @@ const MESSAGE_FIELDS: &[&str] = &[
     "log",   // Docker
     "body",
     "text",
+];
+
+/// Fields that hold the time, best first.
+const TIME_FIELDS: &[&str] = &[
+    "time",
+    "timestamp",
+    "@timestamp",
+    "ts",
+    "@t", // Serilog
+    "datetime",
+    "date",
+    "asctime", // Python
+    "eventtime",
+    "timeunixnano",          // OpenTelemetry
+    "record.time.timestamp", // loguru
+    "t.$date",               // MongoDB
+    "t",
 ];
 
 /// Any non-empty value under one of these names means that something went wrong.
@@ -140,6 +158,20 @@ pub(crate) fn tokenize_json(line: &str) -> Option<Vec<Cow<'static, str>>> {
         push_fields(&rest, &mut tokens);
     }
     (!tokens.is_empty()).then_some(tokens)
+}
+
+/// The time of a line that is a JSON object, or `None` if it should be read as text. The inner
+/// `None` means that the object has no time.
+pub(crate) fn time_field(line: &str) -> Option<Option<Stamp>> {
+    let fields = parse_object(line)?;
+    Some(TIME_FIELDS.iter().find_map(|name| {
+        let field = fields.iter().find(|f| f.path == *name)?;
+        match &field.value {
+            Value::String(s) => stamp::parse_string(s),
+            Value::Number(n) => stamp::from_epoch(n.as_f64()?),
+            _ => None,
+        }
+    }))
 }
 
 fn parse_object(s: &str) -> Option<Vec<Field>> {

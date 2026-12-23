@@ -13,7 +13,9 @@
 
 use serde::Serialize;
 
-use crate::drain::Cluster;
+use crate::drain::{parse_timed, Cluster, Config, Times};
+use crate::stamp::SECOND;
+use crate::timeline::{Slots, TimeError, Timeline};
 
 const ERROR_WORDS: &[&str] = &[
     "error",
@@ -67,6 +69,28 @@ pub struct Pattern {
     pub flagged: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
+    /// Set by [`summarize_with_times`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub times: Option<PatternTimes>,
+}
+
+/// When the lines of one pattern were written.
+#[derive(Debug, Clone, Serialize)]
+pub struct PatternTimes {
+    pub first: String,
+    pub last: String,
+    /// Lines in each of the equal parts of the log that [`LogTimes`] describes.
+    pub counts: Vec<u64>,
+}
+
+/// The time span of a log. Times are written as the log's own clock showed them.
+#[derive(Debug, Clone, Serialize)]
+pub struct LogTimes {
+    pub first: String,
+    pub last: String,
+    /// When the first of [`PatternTimes::counts`] starts, and how long each one is.
+    pub counts_from: String,
+    pub counts_seconds: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,11 +101,58 @@ pub struct Summary {
     pub rare: Vec<Pattern>,
     pub omitted_patterns: usize,
     pub estimated_tokens: usize,
+    /// Set by [`summarize_with_times`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub times: Option<LogTimes>,
 }
 
 pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
     let total: u64 = clusters.iter().map(|c| c.count).sum();
-    let patterns: Vec<Pattern> = clusters.iter().map(|c| to_pattern(c, total)).collect();
+    let patterns = clusters.iter().map(|c| to_pattern(c, total)).collect();
+    pick(patterns, None, opts)
+}
+
+/// Parse a log and summarize it, with the times at which each pattern was written.
+/// Fails if the log has no timestamps that can be read.
+pub fn summarize_with_times(
+    text: &str,
+    config: &Config,
+    opts: &SummaryOptions,
+) -> Result<Summary, TimeError> {
+    let lines: Vec<&str> = text.lines().collect();
+    let timeline = Timeline::read(&lines)?;
+    let buckets = timeline.buckets();
+    let times = Times {
+        timeline: &timeline,
+        slots: &Slots::buckets(&buckets),
+    };
+    let clusters = parse_timed(&lines, config, times);
+
+    let total: u64 = clusters.iter().map(|c| c.count).sum();
+    let patterns = clusters
+        .iter()
+        .map(|c| Pattern {
+            times: c.tally.as_ref().map(|t| PatternTimes {
+                first: timeline.format(t.first),
+                last: timeline.format(t.last),
+                counts: t.counts.clone(),
+            }),
+            ..to_pattern(c, total)
+        })
+        .collect();
+    let log_times = LogTimes {
+        first: timeline.format(timeline.first),
+        last: timeline.format(timeline.last),
+        counts_from: timeline.format(buckets.start),
+        counts_seconds: buckets.width / SECOND,
+    };
+    Ok(pick(patterns, Some(log_times), opts))
+}
+
+/// Choose the patterns that fit the budget. `patterns` must be sorted like
+/// [`crate::Drain::into_clusters`] does.
+fn pick(patterns: Vec<Pattern>, times: Option<LogTimes>, opts: &SummaryOptions) -> Summary {
+    let total = patterns.iter().map(|p| p.count).sum();
     let n = patterns.len();
 
     let mut by_count: Vec<usize> = (0..n).collect();
@@ -106,7 +177,7 @@ pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
         .filter(|&i| patterns[i].percent >= opts.rare_percent)
         .collect();
 
-    let header_cost = 40;
+    let header_cost = if times.is_some() { 75 } else { 40 };
     let budget = opts.max_tokens.saturating_sub(header_cost);
     let mut used = vec![false; n];
     let mut spent = 0;
@@ -115,30 +186,27 @@ pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
 
     fill(
         &common_order,
-        &patterns,
+        |i| cost(&patterns[i], false),
         &mut used,
         &mut frequent_idx,
         &mut spent,
         budget / 2,
-        false,
     );
     fill(
         &rare_order,
-        &patterns,
+        |i| cost(&patterns[i], true),
         &mut used,
         &mut rare_idx,
         &mut spent,
         budget,
-        true,
     );
     fill(
         &by_count,
-        &patterns,
+        |i| cost(&patterns[i], false),
         &mut used,
         &mut frequent_idx,
         &mut spent,
         budget,
-        false,
     );
 
     let frequent: Vec<Pattern> = frequent_idx
@@ -158,6 +226,7 @@ pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
         rare,
         omitted_patterns: n - shown,
         estimated_tokens: spent + header_cost,
+        times,
     }
 }
 
@@ -175,6 +244,7 @@ fn to_pattern(c: &Cluster, total: u64) -> Pattern {
         first_line: c.first_line,
         example: c.examples.first().map(|e| truncate(e, 200)),
         template,
+        times: None,
     }
 }
 
@@ -183,25 +253,33 @@ fn cost(p: &Pattern, with_example: bool) -> usize {
     if with_example {
         chars += p.example.as_ref().map_or(0, |e| e.len() + 10);
     }
+    if let Some(t) = &p.times {
+        chars += t.first.len() + t.last.len() + 10;
+        // Digits are the worst case for the rule of thumb: a space and up to 3 digits per token.
+        chars += t
+            .counts
+            .iter()
+            .map(|n| 1 + n.to_string().len().max(3))
+            .sum::<usize>();
+    }
     chars.div_ceil(4)
 }
 
-/// Take patterns in `order` while they fit within `limit`. One that is too big is skipped,
+/// Take indices in `order` while their costs fit within `limit`. One that is too big is skipped,
 /// so it cannot hide smaller ones after it.
-fn fill(
+pub(crate) fn fill(
     order: &[usize],
-    patterns: &[Pattern],
+    cost: impl Fn(usize) -> usize,
     used: &mut [bool],
     out: &mut Vec<usize>,
     spent: &mut usize,
     limit: usize,
-    with_example: bool,
 ) {
     for &i in order {
         if used[i] {
             continue;
         }
-        let c = cost(&patterns[i], with_example);
+        let c = cost(i);
         if *spent + c > limit {
             continue;
         }
@@ -211,7 +289,7 @@ fn fill(
     }
 }
 
-fn truncate(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate(s: &str, max_chars: usize) -> String {
     match s.char_indices().nth(max_chars) {
         Some((idx, _)) => format!("{}…", &s[..idx]),
         None => s.to_string(),
@@ -219,7 +297,7 @@ fn truncate(s: &str, max_chars: usize) -> String {
 }
 
 /// Group digits with commas: 1234567 -> "1,234,567".
-fn group_digits(n: u64) -> String {
+pub(crate) fn group_digits(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
@@ -244,6 +322,28 @@ pub fn render_text(s: &Summary) -> String {
         shown,
         s.estimated_tokens
     );
+    if let Some(t) = &s.times {
+        let _ = writeln!(
+            out,
+            "Written from {} to {}. After each |: lines per {}, from {}",
+            t.first,
+            t.last,
+            duration(t.counts_seconds),
+            short_time(&t.counts_from, t),
+        );
+    }
+    let write_times = |out: &mut String, p: &Pattern| {
+        let (Some(log), Some(t)) = (&s.times, &p.times) else {
+            return;
+        };
+        let (first, last) = (short_time(&t.first, log), short_time(&t.last, log));
+        let _ = if first == last {
+            writeln!(out, "      at {first}")
+        } else {
+            let counts: Vec<String> = t.counts.iter().map(u64::to_string).collect();
+            writeln!(out, "      {first} to {last} | {}", counts.join(" "))
+        };
+    };
 
     if !s.frequent.is_empty() {
         let _ = writeln!(out, "\nMost frequent:");
@@ -257,6 +357,7 @@ pub fn render_text(s: &Summary) -> String {
                 if p.flagged { "!! " } else { "" },
                 p.template
             );
+            write_times(&mut out, p);
         }
     }
 
@@ -272,6 +373,7 @@ pub fn render_text(s: &Summary) -> String {
                 if p.flagged { "!! " } else { "" },
                 p.template
             );
+            write_times(&mut out, p);
             if let Some(ex) = &p.example {
                 let _ = writeln!(out, "      e.g. {ex}");
             }
@@ -286,6 +388,39 @@ pub fn render_text(s: &Summary) -> String {
         );
     }
     out
+}
+
+/// Leave out what the first line of the output already says: the time zone, and the date if the
+/// whole log has the same one.
+fn short_time(time: &str, log: &LogTimes) -> String {
+    let date = |t: &str| t.rsplit_once(' ').map(|(date, _)| date.to_string());
+    let clock = time.rsplit(' ').next().unwrap_or_default();
+    let clock = clock.get(..8).unwrap_or(clock);
+    match date(time) {
+        Some(d) if date(&log.first) != date(&log.last) => format!("{d} {clock}"),
+        _ => clock.to_string(),
+    }
+}
+
+/// `90` seconds -> `1m 30s`. Only the two largest units are shown.
+pub(crate) fn duration(seconds: i64) -> String {
+    let parts = [
+        (seconds / 86_400, "d"),
+        (seconds / 3_600 % 24, "h"),
+        (seconds / 60 % 60, "m"),
+        (seconds % 60, "s"),
+    ];
+    let first = parts.iter().position(|(n, _)| *n > 0).unwrap_or(3);
+    let shown: Vec<String> = parts[first..]
+        .iter()
+        .take(2)
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, unit)| format!("{n}{unit}"))
+        .collect();
+    if shown.is_empty() {
+        return "0s".into();
+    }
+    shown.join(" ")
 }
 
 /// Accept pattern ids the way `render_text` prints them: `[3FA2C91B]` -> `3fa2c91b`.
@@ -394,6 +529,89 @@ mod tests {
         assert_eq!(group_digits(0), "0");
         assert_eq!(group_digits(999), "999");
         assert_eq!(group_digits(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn durations_have_at_most_two_units() {
+        for (seconds, expected) in [
+            (0, "0s"),
+            (90, "1m 30s"),
+            (600, "10m"),
+            (3_605, "1h"),
+            (90_061, "1d 1h"),
+        ] {
+            assert_eq!(duration(seconds), expected);
+        }
+    }
+
+    /// 12 hours of routine lines, with a burst of timeouts and one panic.
+    fn log_with_times() -> String {
+        let mut text = String::new();
+        for minute in 0..720 {
+            let time = format!("2026-12-04 {:02}:{:02}", 8 + minute / 60, minute % 60);
+            text.push_str(&format!("{time}:01,500 INFO job {minute} done\n"));
+            if (300..310).contains(&minute) {
+                text.push_str(&format!("{time}:07,047 ERROR query timeout after 5s\n"));
+            }
+            if minute == 305 {
+                text.push_str(&format!("{time}:09,000 FATAL worker panic\n  at main.rs\n"));
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn times_show_when_each_pattern_was_written() {
+        let s = summarize_with_times(
+            &log_with_times(),
+            &Config::default(),
+            &SummaryOptions::default(),
+        )
+        .unwrap();
+        let log = s.times.as_ref().unwrap();
+        assert_eq!(log.first, "2026-12-04 08:00:01");
+        assert_eq!(log.last, "2026-12-04 19:59:01");
+        assert_eq!(log.counts_from, "2026-12-04 08:00:00");
+        assert_eq!(log.counts_seconds, 3_600);
+
+        let text = render_text(&s);
+        for expected in [
+            "19:59:01. After each |: lines per 1h, from 08:00:00\n",
+            "INFO job <NUM> done\n      08:00:01 to 19:59:01 | 60 60 60 60 60 60 60 60 60 60 60 60\n",
+            "timeout after <NUM>\n      13:00:07 to 13:09:07 | 0 0 0 0 0 10 0 0 0 0 0 0\n",
+            "FATAL worker panic\n      at 13:05:09\n",
+            // A line without a time belongs to the one above.
+            "at main.rs\n      at 13:05:09\n",
+        ] {
+            assert!(text.contains(expected), "{expected:?} not in\n{text}");
+        }
+    }
+
+    #[test]
+    fn times_change_neither_the_patterns_nor_the_plain_summary() {
+        let text = log_with_times();
+        let config = Config {
+            chunk_lines: 100,
+            ..Config::default()
+        };
+        let opts = SummaryOptions::default();
+        let plain = summarize(&crate::parse(&text, &config), &opts);
+        let timed = summarize_with_times(&text, &config, &opts).unwrap();
+        assert!(!serde_json::to_string(&plain).unwrap().contains("times"));
+
+        let describe = |s: &Summary| {
+            let patterns = s.frequent.iter().chain(&s.rare);
+            let mut all: Vec<_> = patterns
+                .map(|p| (p.id.clone(), p.count, p.first_line))
+                .collect();
+            all.sort();
+            all
+        };
+        assert_eq!(describe(&plain), describe(&timed));
+        for p in timed.frequent.iter().chain(&timed.rare) {
+            let counts = &p.times.as_ref().unwrap().counts;
+            assert_eq!(counts.iter().sum::<u64>(), p.count);
+        }
     }
 
     #[test]

@@ -33,17 +33,17 @@ A database timeout, a failed login token and three crashes stand out, and nobody
 1. [Install logscan](install.md) on Linux, macOS or Windows
 2. [Analyze a large log file](analyze-large-log-files.md): your first summary, and how to read it
 3. [Find errors in a real log](find-errors-in-a-log.md): a walkthrough on an SSH server under attack
-4. [Reduce log tokens for Claude, ChatGPT and other AI tools](reduce-log-tokens.md)
-5. [Use logscan with Claude Code and other MCP clients](claude-code-mcp.md)
-6. [Analyze JSON logs](json-logs.md)
-7. [Options reference](options.md)
-8. [logscan on Windows](windows.md)
-9. [Troubleshooting](troubleshooting.md)
+4. [See what changed after a deploy](what-changed-since-a-deploy.md)
+5. [Reduce log tokens for Claude, ChatGPT and other AI tools](reduce-log-tokens.md)
+6. [Use logscan with Claude Code and other MCP clients](claude-code-mcp.md)
+7. [Analyze JSON logs](json-logs.md)
+8. [Options reference](options.md)
+9. [logscan on Windows](windows.md)
+10. [Troubleshooting](troubleshooting.md)
 
 ## When to use something else
 
 - **You know the exact text you want.** `grep` or `ripgrep` is faster and shows every match. logscan helps when you don't know what to look for.
 - **You need charts, alerts or months of history.** Use a log platform. logscan reads one file or stream at a time and stores nothing.
-- **You need to know when errors spiked.** logscan counts patterns but doesn't read timestamps.
 
 The output in this guide comes from logscan 0.1.2 on Linux. Version 0.1.0 groups some logs differently, so [update it](install.md#update-or-remove-it) if your results don't match.

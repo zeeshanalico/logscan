@@ -4,7 +4,7 @@ order: 5
 ---
 # Analyze logs with Claude Code and other MCP clients
 
-The logscan MCP server lets Claude Code and other AI agents analyze large log files by themselves. The agent gets two tools, `summarize` and `show`, so it can read a whole log as a short summary instead of filling its context with raw lines.
+The logscan MCP server lets Claude Code and other AI agents analyze large log files by themselves. The agent gets three tools, `summarize`, `diff` and `show`, so it can read a whole log as a short summary instead of filling its context with raw lines.
 
 ## Set it up in Claude Code
 
@@ -50,15 +50,29 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 | `max_tokens` | 2000 | Approximate size of the summary |
 | `similarity` | 0.5 | How alike lines must be to share a pattern, from 0.0 to 1.0 |
 | `json` | false | Return JSON, which is longer than `max_tokens` suggests |
+| `times` | false | Show when each pattern was written, and its lines over time |
+
+**`diff`** lists the patterns that are new or more common since a time, such as [a deploy](what-changed-since-a-deploy.md).
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `file` | required | Path of the log |
+| `since` | required | The time to compare before and after, on the log's own clock, such as `2026-12-04 15:10` |
+| `max_tokens` | 2000 | Approximate size of the result |
+| `similarity` | 0.5 | How alike lines must be to share a pattern |
+| `json` | false | Return JSON |
 
 **`show`** returns the first real lines of one pattern.
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `file` | required | Path of the log |
-| `id` | required | Pattern id from `summarize` |
+| `id` | required | Pattern id from `summarize` or `diff` |
 | `count` | 5 | Number of lines |
-| `similarity` | 0.5 | Must match the value given to `summarize` |
+| `since` | none | Return only lines since this time |
+| `similarity` | 0.5 | Must match the value given to `summarize` or `diff` |
+
+`diff`, `times` and `show`'s `since` need a version newer than 0.1.2.
 
 The agent sees the same text as the [command line](analyze-large-log-files.md) prints, and the ids work in both.
 
@@ -69,7 +83,7 @@ Adding this to your project's `CLAUDE.md`, or your agent's own instructions file
 ```text
 For log files over a few hundred lines, call logscan `summarize` before reading or
 grepping the file. If it says that patterns were omitted, raise max_tokens. Use `show`
-for the real lines.
+for the real lines. If something broke after a known time, use `diff`.
 ```
 
 ## What it can access

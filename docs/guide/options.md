@@ -4,7 +4,7 @@ order: 7
 ---
 # logscan options reference
 
-logscan has three commands: `summarize` groups a log into patterns, `show` prints the real lines behind one pattern, and `generate` writes a sample log. This page explains every option in version 0.1.2.
+logscan has four commands: `summarize` groups a log into patterns, `diff` compares it before and after a time, `show` prints the real lines behind one pattern, and `generate` writes a sample log. This page explains every option. `diff`, `--times` and `show --since` need a version newer than 0.1.2.
 
 ## logscan summarize
 
@@ -17,19 +17,34 @@ logscan has three commands: `summarize` groups a log into patterns, `show` print
 | `--max-tokens <N>` | 2000 | Approximate size of the summary. Raise it if the output says that patterns were omitted |
 | `--similarity <0.0-1.0>` | 0.5 | How alike lines must be to share a pattern. See [below](#choosing-a-similarity) |
 | `--json` | off | Print JSON for scripts and other tools |
+| `--times` | off | Show when each pattern was first and last written, and its lines over time. See [an example](what-changed-since-a-deploy.md#see-when-each-pattern-was-written) |
 | `--stats` | off | Also print the time taken, to stderr |
-| `--sequential` | off | Use one CPU core. Only useful for comparing speed |
+| `--sequential` | off | Use one CPU core. Only useful for comparing speed, and not available with `--times` |
+
+## logscan diff
+
+`logscan diff [OPTIONS] --since <TIME> <FILE>`
+
+This lists the patterns that are new or more common since a time. [See what changed after a deploy](what-changed-since-a-deploy.md) explains the output and how to write the time.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--since <TIME>` | required | The time to compare before and after, on the log's own clock |
+| `--max-tokens <N>` | 2000 | Approximate size of the output |
+| `--similarity <0.0-1.0>` | 0.5 | How alike lines must be to share a pattern |
+| `--json` | off | Print JSON |
 
 ## logscan show
 
 `logscan show [OPTIONS] <FILE> <ID>`
 
-`<ID>` is a pattern id from `summarize`, with or without the brackets.
+`<ID>` is a pattern id from `summarize` or `diff`, with or without the brackets.
 
 | Option | Default | What it does |
 |---|---|---|
 | `-n`, `--count <N>` | 5 | How many lines to print, starting from the first match in the file |
-| `--similarity <0.0-1.0>` | 0.5 | Must be the same value you used with `summarize` |
+| `--since <TIME>` | off | Print only lines since this time |
+| `--similarity <0.0-1.0>` | 0.5 | Must be the same value you used with `summarize` or `diff` |
 
 ## logscan generate
 
@@ -95,10 +110,24 @@ This is one entry of `rare`:
 
 `flagged` is `true` for the patterns that the text output marks with `!!`. Entries in `frequent` have no `example`.
 
+With `--times`, the object has a `times` field with the time span of the log (`first`, `last`), and where its counts start and how long each one is (`counts_from`, `counts_seconds`). Each pattern has a `times` field with its `first` and `last` time and its `counts`.
+
+`logscan diff --json` prints these fields:
+
+| Field | Meaning |
+|---|---|
+| `before`, `after` | The two periods, each with `from`, `to`, `seconds` and `lines` |
+| `new`, `more_common` | Lists of patterns |
+| `total_patterns` | Patterns in the whole log |
+| `omitted_patterns` | New or more common patterns left out because of `--max-tokens` |
+| `estimated_tokens` | Approximate size of the text output |
+
+Each pattern has `id`, `template`, `flagged` and `example` as above, its number of lines `before` and `after`, and the time and line where it first appeared (`first`, `first_line`). `ratio` says how many times as often it appears since then. It is `null` for new patterns.
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | It worked, whether or not the log contains errors |
-| 1 | The file couldn't be read, no pattern has that id, or the similarity is out of range |
+| 1 | The file couldn't be read, no pattern has that id, the similarity is out of range, or the log's times can't be used |
 | 2 | An option is wrong or missing |
