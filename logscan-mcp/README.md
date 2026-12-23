@@ -29,4 +29,6 @@ tools well.
 Prefer absolute file paths. The server only reads files, but it can read any file your user account
 can.
 
+MCP Registry name: `mcp-name: io.github.zeeshanalico/logscan-mcp`
+
 More in the [logscan repository](https://github.com/zeeshanalico/logscan). License: MIT.

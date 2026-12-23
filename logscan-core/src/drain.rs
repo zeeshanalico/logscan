@@ -8,6 +8,10 @@
 //!    `matching tokens / length >= similarity`.
 //! 3. When a line joins a template, positions that differ become `<*>`.
 //!
+//! Drain assumes that the header (timestamp, host, process, ...) was cut off beforehand.
+//! Here [`parse`] and [`parse_parallel`] find the header that most lines share, and steps 1
+//! and 2 look only at the tokens after it. Templates still contain it.
+//!
 //! ## Parallelism
 //!
 //! Drain is sequential: each line depends on the templates built so far. To use all
@@ -16,9 +20,12 @@
 //! into one final Drain. Masking and matching, the expensive parts, run in parallel;
 //! the merge step only sees a few templates per chunk.
 
+use std::sync::Arc;
+
 use rayon::prelude::*;
 
 use crate::fnv::Fnv;
+use crate::header::Header;
 use crate::json::tokenize_json;
 use crate::mask::tokenize;
 
@@ -29,7 +36,7 @@ pub const WILDCARD: &str = "<*>";
 pub struct Config {
     /// Minimum fraction of matching tokens for a line to join a template (0.0–1.0).
     pub similarity: f64,
-    /// How many leading tokens are used to bucket lines.
+    /// How many leading tokens are used to bucket lines, after the header they share.
     pub prefix_depth: usize,
     /// How many raw example lines to keep per template.
     pub max_examples: usize,
@@ -78,8 +85,11 @@ impl Cluster {
     }
 }
 
+/// Groups lines one at a time. It can't know the header that later lines will share, so it
+/// compares whole lines. [`parse`] and [`parse_parallel`] skip the header.
 pub struct Drain {
     config: Config,
+    header: Arc<Header>,
     /// Bucket key (token count + prefix tokens) -> indices into `clusters`.
     groups: std::collections::HashMap<u64, Vec<usize>>,
     clusters: Vec<Cluster>,
@@ -87,8 +97,13 @@ pub struct Drain {
 
 impl Drain {
     pub fn new(config: Config) -> Self {
+        Drain::with_header(config, Arc::default())
+    }
+
+    fn with_header(config: Config, header: Arc<Header>) -> Self {
         Drain {
             config,
+            header,
             groups: Default::default(),
             clusters: Vec::new(),
         }
@@ -123,9 +138,11 @@ impl Drain {
         first_line: usize,
         examples: &[&str],
     ) {
-        let key = group_key(tokens, self.config.prefix_depth);
+        let skip = self.header.skip(tokens);
+        let key = group_key(tokens, &self.header, skip, self.config.prefix_depth);
         let Drain {
             config,
+            header: _,
             groups,
             clusters,
         } = self;
@@ -138,7 +155,7 @@ impl Drain {
             if template.len() != tokens.len() {
                 continue; // hash collision between buckets
             }
-            let sim = similarity(template, tokens);
+            let sim = similarity(&template[skip..], &tokens[skip..]);
             if sim >= config.similarity && best.is_none_or(|(_, b)| sim > b) {
                 best = Some((idx, sim));
             }
@@ -185,20 +202,19 @@ impl Drain {
     }
 }
 
-fn group_key<T: AsRef<str>>(tokens: &[T], depth: usize) -> u64 {
+fn group_key<T: AsRef<str>>(tokens: &[T], header: &Header, skip: usize, depth: usize) -> u64 {
     let mut h = Fnv::new();
     h.write(&(tokens.len() as u64).to_le_bytes());
-    for t in tokens.iter().take(depth) {
-        let t: &str = t.as_ref();
-        h.write(t.as_bytes());
-        h.write(&[0xff]); // separator so ["ab","c"] != ["a","bc"]
-    }
+    h.write(&header.path(tokens, skip, depth).to_le_bytes());
     h.finish()
 }
 
 /// Fraction of positions where the template matches the tokens.
 /// Wildcards in the template count as matches.
 fn similarity<T: AsRef<str>>(template: &[String], tokens: &[T]) -> f64 {
+    if template.is_empty() {
+        return 1.0; // the lines are all header
+    }
     let matched = template
         .iter()
         .zip(tokens)
@@ -212,8 +228,10 @@ fn similarity<T: AsRef<str>>(template: &[String], tokens: &[T]) -> f64 {
 
 /// Parse on a single thread. Useful as a baseline for benchmarks.
 pub fn parse(text: &str, config: &Config) -> Vec<Cluster> {
-    let mut drain = Drain::new(config.clone());
-    for (i, line) in text.lines().enumerate() {
+    let lines: Vec<&str> = text.lines().collect();
+    let header = Header::detect(&lines, config.prefix_depth);
+    let mut drain = Drain::with_header(config.clone(), Arc::new(header));
+    for (i, line) in lines.iter().enumerate() {
         drain.add_line(line, i + 1);
     }
     drain.into_clusters()
@@ -223,12 +241,13 @@ pub fn parse(text: &str, config: &Config) -> Vec<Cluster> {
 pub fn parse_parallel(text: &str, config: &Config) -> Vec<Cluster> {
     let lines: Vec<&str> = text.lines().collect();
     let chunk = config.chunk_lines.max(1);
+    let header = Arc::new(Header::detect(&lines, config.prefix_depth));
 
     let partials: Vec<Vec<Cluster>> = lines
         .par_chunks(chunk)
         .enumerate()
         .map(|(ci, chunk_lines)| {
-            let mut drain = Drain::new(config.clone());
+            let mut drain = Drain::with_header(config.clone(), header.clone());
             for (i, line) in chunk_lines.iter().enumerate() {
                 drain.add_line(line, ci * chunk + i + 1);
             }
@@ -237,7 +256,7 @@ pub fn parse_parallel(text: &str, config: &Config) -> Vec<Cluster> {
         .collect();
 
     // Chunks arrive in file order, so earliest examples and line numbers win.
-    let mut merged = Drain::new(config.clone());
+    let mut merged = Drain::with_header(config.clone(), header);
     for cluster in partials.into_iter().flatten() {
         merged.add_cluster(cluster);
     }
@@ -387,6 +406,83 @@ mod tests {
                 "info+error request done error=connection reset",
             ]
         );
+    }
+
+    /// Shapes and proportions of the OpenSSH sample in Loghub: every line starts with the
+    /// same six tokens, and one login succeeds among hundreds that fail.
+    fn ssh_log() -> String {
+        let mut text = String::new();
+        for i in 0..2_000 {
+            let (min, sec, pid) = (i / 60 % 60, i % 60, 24_200 + i);
+            let msg = match i % 5 {
+                _ if i == 957 => "Accepted password for fztu from 119.137.62.142 port 49116 ssh2",
+                0 => "Failed password for root from 183.62.140.253 port 5049 ssh2",
+                1 => "Received disconnect from 183.62.140.253: 11: Bye Bye [preauth]",
+                2 => "pam_unix(sshd:auth): check pass; user unknown",
+                3 => "Invalid user webmaster from 173.234.31.186",
+                _ => "Connection closed by 173.234.31.186 [preauth]",
+            };
+            text.push_str(&format!(
+                "Dec 10 09:{min:02}:{sec:02} LabSZ sshd[{pid}]: {msg}\n"
+            ));
+        }
+        text
+    }
+
+    #[test]
+    fn shared_header_does_not_hide_the_only_successful_login() {
+        let text = ssh_log();
+        let config = Config {
+            chunk_lines: 300,
+            ..Config::default()
+        };
+        for clusters in [parse(&text, &config), parse_parallel(&text, &config)] {
+            let header = "Dec <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]:";
+            assert_eq!(
+                templates(&clusters),
+                [
+                    "Accepted password for fztu from <IP> port <NUM> <ID>",
+                    "Connection closed by <IP> [preauth]",
+                    "Failed password for root from <IP> port <NUM> <ID>",
+                    "Invalid user webmaster from <IP>",
+                    "Received disconnect from <IP>: <NUM>: Bye Bye [preauth]",
+                    "pam_unix(sshd:auth): check pass; user unknown",
+                ]
+                .map(|message| format!("{header} {message}"))
+            );
+            let login = clusters.last().unwrap();
+            assert_eq!((login.count, login.first_line), (1, 958));
+        }
+    }
+
+    #[test]
+    fn names_right_after_the_header_do_not_split_patterns() {
+        let mut text = String::new();
+        for a in ["al", "bo", "cy", "da", "ed", "fi", "gu"] {
+            for b in ["ax", "by", "co", "de", "fu", "gi", "ho"] {
+                for action in ["logged in", "logged out", "was locked by admin", "left"] {
+                    text.push_str(&format!("09:15:02 INFO user {a}{b} {action}\n"));
+                }
+            }
+        }
+        let clusters = parse(&text, &Config::default());
+        assert_eq!(
+            templates(&clusters),
+            [
+                "<NUM>:<NUM>:<NUM> INFO user <*> left",
+                "<NUM>:<NUM>:<NUM> INFO user <*> logged <*>",
+                "<NUM>:<NUM>:<NUM> INFO user <*> was locked by admin",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_all_header_is_one_pattern() {
+        let text = "09:15:02 INFO\n09:15:03 INFO\n09:15:04 INFO up\n09:15:05 INFO job done\n";
+        let clusters = parse(text, &Config::default());
+        assert_eq!(clusters.len(), 3);
+        assert_eq!(clusters[0].template_string(), "<NUM>:<NUM>:<NUM> INFO");
+        assert_eq!(clusters[0].count, 2);
     }
 
     #[test]
