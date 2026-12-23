@@ -63,7 +63,9 @@ cut -d' ' -f1,2,4- app.log | logscan summarize -
 
 ## Stack traces are split up
 
-logscan treats every line separately, so each line of a stack trace becomes its own pattern. The line with the exception name is usually marked `!!`. To see the whole trace, take the "first at line" number and print the lines around it with `sed -n '100,140p' app.log`.
+Versions up to 0.2.0 treat every line separately. [Update](install.md#update-or-remove-it) to get [one entry for each crash](find-why-an-app-crashed.md), for Java, Python, Node and Rust.
+
+If a newer version still splits yours, its language or format isn't supported yet. Take the "first at line" number of the line with the error and print the lines around it with `sed -n '100,140p' app.log`.
 
 ## The summary is garbled, or errors have no `!!`
 

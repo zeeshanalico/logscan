@@ -5,7 +5,8 @@
 //! input must be seekable. [`Blocks::each`] is one pass over it.
 //!
 //! A block is the unit of parallel work. Where blocks end depends only on the log, not on the
-//! number of cores, so the results don't depend on it either. Every file has its own blocks.
+//! number of cores, so the results don't depend on it either. They don't end inside a stack trace,
+//! because its lines must be read together. Every file has its own blocks.
 
 use std::io::{self, Read};
 use std::mem;
@@ -14,11 +15,15 @@ use rayon::prelude::*;
 
 use crate::decode::Encoding;
 use crate::files::{Input, Logs};
+use crate::trace;
 
 /// A block ends after this many bytes, even if it has fewer lines than it may have.
 const MAX_BLOCK_BYTES: usize = 16 << 20;
 /// Blocks that wait to be worked on together hold about this many bytes at most.
 const MAX_BATCH_BYTES: usize = 128 << 20;
+/// How many lines at the end of a block to search for a stack trace that the block would cut.
+const TAIL_LINES: usize = 2_000;
+const MAX_TAIL_BYTES: usize = 4 << 20;
 const READ_BYTES: usize = 1 << 20;
 
 /// Consecutive lines of a log.
@@ -229,6 +234,20 @@ impl FilePass {
         Ok(())
     }
 
+    /// How many of the lines that end at `ends` to keep in the block. Leaves the last ones for
+    /// the next block if they may belong to a stack trace that continues there.
+    fn cut(&self, ends: &[usize]) -> usize {
+        let skipped = ends.len().saturating_sub(TAIL_LINES);
+        let start = if skipped > 0 { ends[skipped - 1] } else { 0 };
+        let end = ends[ends.len() - 1];
+        if end - start > MAX_TAIL_BYTES {
+            return ends.len(); // such long lines are not a stack trace
+        }
+        let tail = self.encoding.decode(self.buffer[start..end].to_vec());
+        let lines: Vec<&str> = tail.lines().collect();
+        trace::last_cut(&lines).map_or(ends.len(), |cut| skipped + cut)
+    }
+
     fn block(
         &mut self,
         input: &mut dyn Input,
@@ -237,16 +256,22 @@ impl FilePass {
         max_bytes: usize,
     ) -> io::Result<Option<Block>> {
         let (mut end, mut lines) = (0, 0);
+        let mut ends = Vec::new();
         let mut searched = 0;
         loop {
             for line_end in self.encoding.line_ends(&self.buffer, searched) {
                 end = line_end;
                 lines += 1;
+                ends.push(line_end);
                 if lines == max_lines || end >= max_bytes {
                     break;
                 }
             }
             if lines == max_lines || end >= max_bytes {
+                if !self.at_end || end < self.buffer.len() {
+                    lines = self.cut(&ends);
+                    end = ends[lines - 1];
+                }
                 break;
             }
             if self.at_end {

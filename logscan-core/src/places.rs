@@ -6,9 +6,9 @@ use serde::Serialize;
 
 use crate::drain::Cluster;
 use crate::files::Logs;
-use crate::summary::{group_digits, tokens};
+use crate::summary::{group_digits, tokens, write_raw};
 
-/// List the files with the most lines of a pattern, but no more than this.
+/// List the files that have a pattern most often, but no more than this.
 const MAX_MOST: usize = 5;
 /// The list of all files gets 1 in this many tokens of the budget.
 const BUDGET_SHARE: usize = 10;
@@ -34,6 +34,13 @@ pub struct FileLines {
     pub lines: u64,
 }
 
+/// How often a pattern is in a file.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileCount {
+    pub path: String,
+    pub count: u64,
+}
+
 /// Where the lines of one pattern are.
 #[derive(Debug, Clone, Serialize)]
 pub struct PatternFiles {
@@ -41,8 +48,8 @@ pub struct PatternFiles {
     pub first: String,
     /// How many files have the pattern.
     pub count: usize,
-    /// Up to 5 files that have the most lines of the pattern.
-    pub most: Vec<FileLines>,
+    /// Up to 5 files that have the pattern most often.
+    pub most: Vec<FileCount>,
     /// `first`, without the folder that all files are in.
     #[serde(skip)]
     name: String,
@@ -95,23 +102,24 @@ impl Names {
         }
     }
 
-    fn most(&self, c: &Cluster) -> Vec<FileLines> {
-        let mut counts: Vec<(usize, u64)> = c.places.counts.iter().map(|(f, n)| (*f, *n)).collect();
-        counts.sort_by_key(|&(file, lines)| (Reverse(lines), file));
+    fn most(&self, c: &Cluster) -> Vec<FileCount> {
+        let mut counts: Vec<(usize, u64)> =
+            c.places.counts.iter().map(|(f, n)| (*f, n.count)).collect();
+        counts.sort_by_key(|&(file, count)| (Reverse(count), file));
         counts.truncate(MAX_MOST);
-        let lines = counts.into_iter().map(|(file, lines)| FileLines {
+        let most = counts.into_iter().map(|(file, count)| FileCount {
             path: self.names[file].clone(),
-            lines,
+            count,
         });
-        lines.collect()
+        most.collect()
     }
 
     /// The list of files, for an output of `max_tokens`.
     pub fn files(&self, clusters: &[Cluster], max_tokens: usize) -> Files {
         let mut lines = vec![0; self.names.len()];
         for c in clusters {
-            for (&file, count) in &c.places.counts {
-                lines[file] += count;
+            for (&file, n) in &c.places.counts {
+                lines[file] += n.lines;
             }
         }
         let mut order: Vec<usize> = (0..lines.len()).collect();
@@ -138,18 +146,15 @@ impl Names {
         }
     }
 
-    /// Raw example lines, each under the name of its file.
-    pub fn render_examples(&self, c: &Cluster) -> String {
-        let mut out = String::new();
-        let mut last = None;
-        for (example, &file) in c.examples.iter().zip(&c.places.examples) {
-            if last != Some(file) {
-                out.push_str(&format!("{}:\n", self.names[file]));
-                last = Some(file);
-            }
-            out.push_str(&format!("  {example}\n"));
+    /// Raw example lines, under the names of their files.
+    pub fn write_examples(&self, out: &mut String, c: &Cluster) {
+        let mut start = 0;
+        for files in c.places.examples.chunk_by(|a, b| a == b) {
+            let end = start + files.len();
+            out.push_str(&format!("{}:\n", self.names[files[0]]));
+            write_raw(out, &c.examples[start..end]);
+            start = end;
         }
-        out
     }
 
     /// `in 7 files: a.log 90x, b.log 12x and 5 more` or `only in a.log`
@@ -158,7 +163,7 @@ impl Names {
         let count = c.places.counts.len();
         let shown: Vec<String> = most
             .iter()
-            .map(|f| format!("{} {}x", f.path, group_digits(f.lines)))
+            .map(|f| format!("{} {}x", f.path, group_digits(f.count)))
             .collect();
         let mut out = match count {
             1 => format!("only in {}", most[0].path),

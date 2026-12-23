@@ -20,6 +20,7 @@
 //! Summaries are full of numbers, ids and punctuation, and take 2.3 to 2.9 characters per token
 //! with the tokenizers of GPT-4, GPT-4o and Claude 2.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::io;
 use std::ops::Range;
@@ -33,6 +34,7 @@ use crate::json::is_json;
 use crate::places::{render_files, Files, Names, PatternFiles};
 use crate::stamp::SECOND;
 use crate::timeline::{read_samples, LogError, Slots, Timeline};
+use crate::trace;
 
 const ERROR_WORDS: &[&str] = &[
     "error",
@@ -139,8 +141,12 @@ pub struct Pattern {
     /// Set if several files were read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<PatternFiles>,
-    /// The lines contain an error-like word (error, panic, timeout, ...).
+    /// The lines contain an error-like word (error, panic, timeout, ...), or a stack trace.
     pub flagged: bool,
+    /// For a stack trace, the line of code that caused the error: of the frames that aren't in a
+    /// library, the one closest to the error.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
     /// Set by [`summarize_with_times`].
@@ -208,21 +214,25 @@ struct RareText {
 impl PatternText {
     fn new(c: &Cluster) -> Self {
         let header = long_header(&c.template);
-        let template = truncate(&without_header(&c.template, &header, 0), MAX_CHARS);
+        let max_chars = max_chars(c);
+        let template = truncate(&without_header(&c.template, &header, 0), max_chars);
         let shorten = |line: &str| {
+            let line = &*one_line(line);
             let words: Vec<&str> = line.split_whitespace().collect();
             // Otherwise the tokens are not the words, so the header can't be found.
             let short = (!header.is_empty() && words.len() == c.template.len())
                 .then(|| without_header(&words, &header, HEADER_CHARS));
-            truncate(short.as_deref().unwrap_or(line), MAX_CHARS)
+            truncate(short.as_deref().unwrap_or(line), max_chars)
         };
         let rare = match c.examples.first() {
             // The only line says all that the template does. The template of a JSON line is much
             // easier to read than the line.
-            Some(line) if c.count == 1 && !is_json(line) => RareText {
-                title: shorten(line),
-                example: None,
-            },
+            Some(line) if c.count == 1 && !is_json(line.lines().next().unwrap_or_default()) => {
+                RareText {
+                    title: shorten(line),
+                    example: None,
+                }
+            }
             example => RareText {
                 title: template.clone(),
                 example: example.map(|line| shorten(line)),
@@ -278,12 +288,12 @@ fn without_header<T: AsRef<str>>(tokens: &[T], header: &Range<usize>, keep: usiz
 }
 
 pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
-    let total: u64 = clusters.iter().map(|c| c.count).sum();
+    let total: u64 = clusters.iter().map(|c| c.lines).sum();
     let patterns = clusters
         .iter()
         .map(|c| to_pattern(c, total, None))
         .collect();
-    pick(patterns, Source::default(), opts)
+    pick(patterns, total, Source::default(), opts)
 }
 
 /// Parse one or more logs and summarize them together. The logs are never loaded into memory.
@@ -331,7 +341,7 @@ fn summarize_blocks(
     opts: &SummaryOptions,
 ) -> Summary {
     let names = Names::of(blocks.logs());
-    let total: u64 = clusters.iter().map(|c| c.count).sum();
+    let total: u64 = clusters.iter().map(|c| c.lines).sum();
     let patterns = clusters
         .iter()
         .map(|c| Pattern {
@@ -357,7 +367,7 @@ fn summarize_blocks(
     };
     Summary {
         total_bytes: blocks.total_bytes(),
-        ..pick(patterns, source, opts)
+        ..pick(patterns, total, source, opts)
     }
 }
 
@@ -371,15 +381,18 @@ struct Source {
 
 /// Choose the patterns that fit the budget. `patterns` must be sorted like
 /// [`crate::Drain::into_clusters`] does.
-fn pick(patterns: Vec<Pattern>, source: Source, opts: &SummaryOptions) -> Summary {
+fn pick(patterns: Vec<Pattern>, total: u64, source: Source, opts: &SummaryOptions) -> Summary {
     let Source {
         times,
         files,
         notes,
     } = source;
-    let total = patterns.iter().map(|p| p.count).sum();
     let n = patterns.len();
-    let is_rare = |i: usize| patterns[i].percent < opts.rare_percent || patterns[i].count == 1;
+    // A stack trace has many lines, but that doesn't make it common.
+    let is_rare = |i: usize| {
+        let count = patterns[i].count;
+        count == 1 || (count as f64 * 100.0) < opts.rare_percent * total as f64
+    };
 
     let mut by_count: Vec<usize> = (0..n).collect();
     by_count.sort_by(|&a, &b| patterns[b].count.cmp(&patterns[a].count));
@@ -482,13 +495,14 @@ fn to_pattern(c: &Cluster, total: u64, names: Option<&Names>) -> Pattern {
         percent: if total == 0 {
             0.0
         } else {
-            c.count as f64 * 100.0 / total as f64
+            c.lines as f64 * 100.0 / total as f64
         },
         count: c.count,
         first_line: c.first_line,
         files: names.map(|names| names.pattern(c)),
-        example: c.examples.first().map(|e| truncate(e, MAX_CHARS)),
-        template: truncate(&template, MAX_CHARS),
+        example: c.examples.first().map(|e| short_example(c, e)),
+        template: truncate(&template, max_chars(c)),
+        location: c.location().map(str::to_string),
         times: None,
         text: PatternText::new(c),
     }
@@ -497,6 +511,29 @@ fn to_pattern(c: &Cluster, total: u64, names: Option<&Names>) -> Pattern {
 /// Estimated tokens in a text with this many characters.
 pub(crate) fn tokens(chars: usize) -> usize {
     (chars * 2).div_ceil(5)
+}
+
+/// A stack trace also has the message of its cause to show.
+pub(crate) fn max_chars(c: &Cluster) -> usize {
+    if c.trace.is_some() {
+        2 * MAX_CHARS
+    } else {
+        MAX_CHARS
+    }
+}
+
+/// One line for an example of the pattern.
+fn one_line(example: &str) -> Cow<'_, str> {
+    let headline = example.contains('\n').then(|| trace::headline(example));
+    match headline.flatten() {
+        Some(headline) => Cow::Owned(headline),
+        None => Cow::Borrowed(example),
+    }
+}
+
+/// The same, shortened if it is long.
+pub(crate) fn short_example(c: &Cluster, example: &str) -> String {
+    truncate(&one_line(example), max_chars(c))
 }
 
 fn cost(p: &Pattern, with_example: bool) -> usize {
@@ -509,6 +546,7 @@ fn cost(p: &Pattern, with_example: bool) -> usize {
         let place = p.files.as_ref().map_or(0, |f| f.describe().len() + 2);
         38 + place + p.text.template.len()
     };
+    chars += p.location.as_ref().map_or(0, |l| l.len() + 18);
     let mut digits = 0;
     if let Some(t) = &p.times {
         chars += t.first.len() + t.last.len() + 10;
@@ -619,6 +657,7 @@ pub fn render_text(s: &Summary) -> String {
                 if p.flagged { "!! " } else { "" },
                 p.text.template
             );
+            write_location(&mut out, p.location.as_deref());
             write_times(&mut out, p);
         }
     }
@@ -636,6 +675,7 @@ pub fn render_text(s: &Summary) -> String {
                 if p.flagged { "!! " } else { "" },
                 p.text.rare.title
             );
+            write_location(&mut out, p.location.as_deref());
             write_times(&mut out, p);
             if let Some(ex) = &p.text.rare.example {
                 let _ = writeln!(out, "      e.g. {ex}");
@@ -651,6 +691,12 @@ pub fn render_text(s: &Summary) -> String {
         );
     }
     out
+}
+
+pub(crate) fn write_location(out: &mut String, location: Option<&str>) {
+    if let Some(location) = location {
+        out.push_str(&format!("      caused at {location}\n"));
+    }
 }
 
 /// Leave out what the first line of the output already says: the time zone, and the date if the
@@ -697,10 +743,9 @@ pub fn render_examples(c: &Cluster) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     let _ = writeln!(out, "[{}] {}x  {}", c.id(), c.count, c.template_string());
+    write_location(&mut out, c.location());
     let _ = writeln!(out, "first seen at line {}\n", c.first_line);
-    for ex in &c.examples {
-        let _ = writeln!(out, "  {ex}");
-    }
+    write_raw(&mut out, &c.examples);
     out
 }
 
@@ -719,15 +764,35 @@ pub fn examples<'a>(
     let Some(names) = Names::of(blocks.logs()) else {
         return Ok(Some(render_examples(c)));
     };
-    Ok(Some(format!(
-        "[{id}] {}x  {}\nfirst seen at line {} of {}\n{}\n\n{}",
-        c.count,
-        c.template_string(),
+    let mut out = format!("[{id}] {}x  {}\n", c.count, c.template_string());
+    write_location(&mut out, c.location());
+    out.push_str(&format!(
+        "first seen at line {} of {}\n{}\n\n",
         c.first_line,
         names.pattern(c).first,
-        names.render_counts(c),
-        names.render_examples(c)
-    )))
+        names.render_counts(c)
+    ));
+    names.write_examples(&mut out, c);
+    Ok(Some(out))
+}
+
+/// Lines to print of one stack trace. The end is often the server that called the program.
+const MAX_TRACE_LINES: usize = 60;
+
+pub(crate) fn write_raw(out: &mut String, examples: &[String]) {
+    for (i, example) in examples.iter().enumerate() {
+        let lines = example.lines().count();
+        if i > 0 && lines > 1 {
+            out.push('\n');
+        }
+        for line in example.lines().take(MAX_TRACE_LINES) {
+            out.push_str(&format!("  {line}\n"));
+        }
+        if lines > MAX_TRACE_LINES {
+            let more = lines - MAX_TRACE_LINES;
+            out.push_str(&format!("  ({more} more lines of this stack trace)\n"));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1030,5 +1095,43 @@ mod tests {
     fn truncate_is_char_safe() {
         assert_eq!(truncate("héllo", 2), "hé…");
         assert_eq!(truncate("hi", 5), "hi");
+    }
+
+    #[test]
+    fn a_crash_is_shown_with_its_location() {
+        let mut text = "12:00:00 INFO heartbeat ok\n".repeat(5_000);
+        for i in 0..2 {
+            text += &format!("12:00:01 ERROR job {i} died\n");
+            text += "Traceback (most recent call last):\n  File \"/app/job.py\", line 9, in run\n";
+            text += &format!("    work()\nValueError: bad id {i}\n");
+        }
+        let opts = SummaryOptions::default();
+        let clusters = parse(&text, &Config::default());
+        let s = summarize(&clusters, &opts);
+        assert_eq!((s.total_lines, s.total_patterns), (5_010, 2));
+        let id = &s.rare[0].id;
+        let out = render_text(&s);
+        let expected = format!(
+            "  [{id}]           2x  first at line 5,001  !! <NUM>:<NUM>:<NUM> ERROR job <NUM> died ValueError: bad id <NUM>\n\
+             \x20     caused at run (/app/job.py:9)\n\
+             \x20     e.g. 12:00:01 ERROR job 0 died ValueError: bad id 0\n"
+        );
+        assert!(out.contains(&expected), "{out}");
+
+        let crash = clusters.iter().find(|c| c.flagged).unwrap();
+        let shown = render_examples(crash);
+        assert!(shown.contains("\n      caused at run (/app/job.py:9)\nfirst seen at line 5001\n\n  12:00:01 ERROR job 0 died\n  Traceback (most"), "{shown}");
+        assert!(
+            shown.contains("  ValueError: bad id 0\n\n  12:00:01 ERROR job 1 died\n"),
+            "{shown}"
+        );
+
+        let timed = summarize_with_times(Cursor::new(&text), &Config::default(), &opts).unwrap();
+        assert_eq!(timed.total_lines, 5_010);
+        let times = timed.rare[0].times.as_ref().unwrap();
+        assert_eq!(
+            (times.first.as_str(), times.counts.iter().sum::<u64>()),
+            ("12:00:01", 2)
+        );
     }
 }

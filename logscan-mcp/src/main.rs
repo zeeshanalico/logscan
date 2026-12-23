@@ -119,7 +119,8 @@ impl LogscanServer {
     #[tool(
         description = "Group every line of one or more log files, or of all logs in a folder, into \
             patterns and return a summary that fits a token budget: the most frequent patterns, \
-            plus rare ones (error-like first) with an example line. With several files, it says \
+            plus rare ones (error-like first) with an example line. A crash with its stack trace \
+            is one pattern, with the line of code that caused it. With several files, it says \
             which file each pattern is in. Each pattern has an id to pass to `show`.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -141,8 +142,8 @@ impl LogscanServer {
     }
 
     #[tool(
-        description = "Show the first raw log lines that match one pattern id from `summarize` \
-            or `diff`.",
+        description = "Show the first raw log lines, or whole stack traces, that match one pattern id \
+            from `summarize` or `diff`.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn show(&self, Parameters(args): Parameters<ShowArgs>) -> Result<String, String> {

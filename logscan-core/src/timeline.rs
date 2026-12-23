@@ -632,8 +632,10 @@ impl Slots {
 pub(crate) struct Tally {
     pub first: Moment,
     pub last: Moment,
-    /// Lines per slot.
+    /// Entries per slot. A stack trace is one entry with many lines.
     pub counts: Vec<u64>,
+    /// Lines per slot.
+    pub lines: Vec<u64>,
 }
 
 impl Tally {
@@ -642,17 +644,22 @@ impl Tally {
             first: moment,
             last: moment,
             counts: vec![0; slots],
+            lines: vec![0; slots],
         }
     }
 
-    pub fn add(&mut self, moment: Moment, slot: usize) {
+    pub fn add(&mut self, moment: Moment, slot: usize, lines: u64) {
         self.widen(moment, moment);
         self.counts[slot] += 1;
+        self.lines[slot] += lines;
     }
 
     pub fn merge(&mut self, other: &Tally) {
         self.widen(other.first, other.last);
         for (mine, theirs) in self.counts.iter_mut().zip(&other.counts) {
+            *mine += theirs;
+        }
+        for (mine, theirs) in self.lines.iter_mut().zip(&other.lines) {
             *mine += theirs;
         }
     }

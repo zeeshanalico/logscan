@@ -112,6 +112,8 @@ This is one entry of `rare`:
 
 `flagged` is `true` for the patterns that the text output marks with `!!`. Entries in `frequent` have no `example`.
 
+A [stack trace](find-why-an-app-crashed.md) also has a `location`, the line of code that caused the error. Its `count` is the number of crashes, and `percent` the share of the log's lines that they take up.
+
 With `--times`, the object has a `times` field with the time span of the log (`first`, `last`), and where its counts start and how long each one is (`counts_from`, `counts_seconds`). Each pattern has a `times` field with its `first` and `last` time and its `counts`.
 
 `logscan diff --json` prints these fields:
@@ -124,7 +126,7 @@ With `--times`, the object has a `times` field with the time span of the log (`f
 | `omitted_patterns` | New or more common patterns left out because of `--max-tokens` |
 | `estimated_tokens` | Approximate size of the text output |
 
-Each pattern has `id`, `template`, `flagged` and `example` as above, its number of lines `before` and `after`, and the time and line where it first appeared (`first`, `first_line`). `ratio` says how many times as often it appears since then. It is `null` for new patterns.
+Each pattern has `id`, `template`, `flagged`, `example` and `location` as above, its number of lines `before` and `after`, and the time and line where it first appeared (`first`, `first_line`). `ratio` says how many times as often it appears since then. It is `null` for new patterns.
 
 ## Exit codes
 
