@@ -22,7 +22,16 @@ Rare (possible anomalies):
 ```
 *(Illustrative output. Run the commands below to get real numbers.)*
 
+## Install
+
+```bash
+cargo install logscan-cli   # installs the `logscan` command
+cargo install logscan-mcp   # optional: the MCP server for AI agents
+```
+
 ## Quick start
+
+To build from a clone of this repository instead:
 
 ```bash
 cargo build --release

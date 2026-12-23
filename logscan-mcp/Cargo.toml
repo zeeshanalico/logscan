@@ -1,12 +1,16 @@
 [package]
 name = "logscan-mcp"
-description = "MCP server that lets AI agents call logscan"
+description = "MCP server that lets AI agents summarize huge logs with logscan"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["log", "logs", "mcp", "ai", "agent"]
+categories = ["command-line-utilities", "development-tools::debugging"]
 
 [dependencies]
-logscan-core = { path = "../logscan-core" }
+logscan-core.workspace = true
 anyhow = "1"
 rmcp = { version = "3.17", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
 schemars = "1"
