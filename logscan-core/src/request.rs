@@ -141,8 +141,7 @@ fn trace_blocks(
     follow_others: bool,
     max_tokens: usize,
 ) -> Result<Request, LogError> {
-    // Ids are often copied with the quotes or brackets around them.
-    let id = id.trim_matches(|c: char| c.is_whitespace() || "\"'[]".contains(c));
+    let id = &copied_id(id);
     if id.is_empty() {
         return Err(LogError::Id("the id is empty".into()));
     }
@@ -369,10 +368,18 @@ impl Needle {
 }
 
 /// Does this end with a code whose last letter would otherwise look like a part of the next word: a
-/// terminal color such as `ESC[32m`, or a line break or tab in a JSON string?
+/// terminal color such as `ESC[32m`, a line break or tab in a JSON string, or punctuation written as
+/// `%22` in a URL or `\u003d` in JSON?
 fn ends_with_code(text: &[u8]) -> bool {
     if let [.., b'\\', b'n' | b'r' | b't'] = text {
         return true;
+    }
+    if let [rest @ .., high, low] = text {
+        let is_code = rest.ends_with(b"%") || rest.ends_with(b"\\u00");
+        let code = std::str::from_utf8(&[*high, *low]).map(|hex| u8::from_str_radix(hex, 16));
+        if let (true, Ok(Ok(code))) = (is_code, code) {
+            return !is_word(code);
+        }
     }
     let Some(color) = text.strip_suffix(b"m") else {
         return false;
@@ -707,6 +714,16 @@ fn ids_in(line: &str) -> Vec<OtherId> {
     ids
 }
 
+/// The id in text that was copied from a log. It often has quotes or brackets around it, or its name
+/// in front: `request_id=4bf9`, `"traceId": "4bf9"`.
+fn copied_id(text: &str) -> String {
+    let text = text.trim_matches(|c: char| c.is_whitespace() || "\"'[]{},".contains(c));
+    match ids_in(text).as_slice() {
+        [one] if text.starts_with(&one.name) && text.ends_with(&one.id) => one.id.clone(),
+        _ => text.to_string(),
+    }
+}
+
 /// Plain-text rendering for terminals and for pasting into an AI prompt.
 pub fn render_request(r: &Request) -> String {
     use std::fmt::Write;
@@ -875,6 +892,33 @@ mod tests {
             )
             .replace("  +", "    +")
         );
+    }
+
+    #[test]
+    fn an_id_can_be_in_a_url_or_escaped_json() {
+        let text = "a /q?id=%22req-7%22\nb /q?next=%2Forders%3Fid%3Dreq-7\n\
+                    c {\"url\":\"/q?id\\u003dreq-7\\u0026x\"}\nd /q?id=%41req-7\ne 22req-7\nf \\u0041req-7";
+        assert_eq!(lines(&one(text, "req-7")), [1, 2, 3]);
+    }
+
+    #[test]
+    fn an_id_can_be_copied_with_its_name() {
+        let text = "INFO request_id=ab12-7 up\nINFO {\"requestId\":\"ab12-7\"}\nINFO other";
+        for copied in [
+            "ab12-7",
+            "[ab12-7]",
+            "request_id=ab12-7",
+            "\"requestId\":\"ab12-7\",",
+            "{\"requestId\": \"ab12-7\"}",
+            "X-Request-ID: ab12-7",
+        ] {
+            let request = one(text, copied);
+            assert_eq!(request.id, "ab12-7", "{copied}");
+            assert_eq!(lines(&request), [1, 2], "{copied}");
+        }
+        // Other text is searched for as it is.
+        assert_eq!(copied_id("order=30017"), "order=30017");
+        assert_eq!(copied_id("up request_id=ab12-7"), "up request_id=ab12-7");
     }
 
     #[test]
