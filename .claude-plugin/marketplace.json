@@ -1,0 +1,15 @@
+{
+  "name": "logscan",
+  "description": "The logscan plugin: find out what went wrong from huge log files",
+  "owner": {
+    "name": "zeeshanalico"
+  },
+  "plugins": [
+    {
+      "name": "logscan",
+      "source": "./plugins/logscan",
+      "description": "Find out why an app crashed or misbehaved from its logs, even when they have millions of lines.",
+      "category": "development"
+    }
+  ]
+}
