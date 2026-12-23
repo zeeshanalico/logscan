@@ -123,11 +123,12 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
    count and leading tokens, then join the most similar template; differing positions become `<*>`.
    The header that most lines start with, such as `Dec 10 06:55:46 web sshd[24200]:`, is found
    automatically ([`header.rs`](logscan-core/src/header.rs)) and ignored when comparing lines, so
-   it can't make unrelated messages look alike. Hosts and threads in it may vary. Lines with an
-   error-like word never share a pattern with lines without one.
+   it can't make unrelated messages look alike. Hosts, threads and programs in it may vary. Lines with
+   an error-like word never share a pattern with lines without one, and messages that differ in one
+   plain word, such as `VM Started` and `VM Paused`, only do if there are many variants.
 3. **Parallelism**: Drain is sequential by nature. `parse_parallel` runs an independent Drain on
    each 50k-line chunk with **rayon**, then merges the chunk templates (with their counts) through
-   one final Drain. A test checks that the parallel and sequential results match.
+   one final Drain. `--sequential` does the same on one core, so both give the same patterns and ids.
    Only a few chunks are in memory at a time ([`blocks.rs`](logscan-core/src/blocks.rs)), so the log
    can be larger than memory.
 4. **Token budget** ([`summary.rs`](logscan-core/src/summary.rs)): up to 40% of the budget goes

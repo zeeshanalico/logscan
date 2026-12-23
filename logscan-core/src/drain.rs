@@ -9,10 +9,11 @@
 //! 3. When a line joins a template, positions that differ become `<*>`.
 //!
 //! Two kinds of lines are kept apart although Drain would put them together. Lines with an
-//! error-like word, or with `warn`, never share a template with lines without one. And in a short message one
-//! different word can change the meaning (`link up`, `link down`), so a bucket of
-//! short messages starts out with a template for each. Only when it has more than a few does it
-//! turn into a normal bucket.
+//! error-like word, or with `warn`, never share a template with lines without one. And one
+//! different word can change the meaning (`link up`, `link down`), so a bucket starts out with a
+//! template for each. When it has more than a few, or for longer messages, that is only done for
+//! plain words, and not where a name is expected, as in `session opened for user bob`. If there are
+//! still more than a few, it turns into a normal bucket.
 //!
 //! Drain assumes that the header (timestamp, host, process, ...) was cut off beforehand.
 //! Here [`parse`] and [`parse_parallel`] find the header that most lines share, and steps 1
@@ -62,9 +63,14 @@ pub const WILDCARD: &str = "<*>";
 
 /// In messages of at most this many tokens, one word is a large part of what they say.
 const SHORT_MESSAGE: usize = 4;
-/// Short messages with this many variants or fewer keep them all: `link up` and `link down`.
+/// Messages with this many variants or fewer keep them all: `link up` and `link down`.
 /// More variants than that are more likely to be values, such as user names.
 const MAX_VARIANTS: usize = 8;
+/// The word after one of these is more likely a name than part of what a message says.
+const BEFORE_NAMES: &[&str] = &[
+    "account", "as", "at", "by", "file", "for", "from", "group", "host", "in", "name", "named",
+    "of", "on", "user", "via", "with",
+];
 
 /// Whatever the similarity, lines that share a template must have this share of their words in
 /// common, not counting values. A lower similarity lowers it.
@@ -111,6 +117,8 @@ pub struct Cluster {
     pub flagged: bool,
     /// The same for `warn`.
     pub(crate) warning: bool,
+    /// What its bucket kept apart.
+    pub(crate) apart: Apart,
     /// When the lines were written, if that was asked for.
     pub(crate) tally: Option<Tally>,
     /// Set for stack traces.
@@ -254,8 +262,38 @@ pub struct Drain {
 struct Bucket {
     /// Indices into `clusters`.
     clusters: Vec<usize>,
-    /// A bucket of short messages that had too many variants to keep them apart.
-    merged: bool,
+    apart: Apart,
+}
+
+/// Which lines a bucket keeps apart, however similar they are. With too many variants, it goes on
+/// to the next of these.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Apart {
+    /// Those that differ in more than the kind of a value. Only for short messages.
+    #[default]
+    Words,
+    /// Those with different plain words, except where a name is expected.
+    PlainWords,
+    /// None.
+    Nothing,
+}
+
+impl Apart {
+    fn next(self) -> Self {
+        match self {
+            Apart::Words => Apart::PlainWords,
+            Apart::PlainWords | Apart::Nothing => Apart::Nothing,
+        }
+    }
+
+    /// May these two share a template, if they are similar?
+    fn allows(self, template: &[String], tokens: &[Cow<str>]) -> bool {
+        match self {
+            Apart::Words => same_words(template, tokens),
+            Apart::PlainWords => same_plain_words(template, tokens),
+            Apart::Nothing => true,
+        }
+    }
 }
 
 impl Drain {
@@ -373,6 +411,7 @@ impl Drain {
             count: c.count,
             lines: c.lines,
             first_line: c.first_line,
+            apart: c.apart,
             tally: c.tally,
             trace: c.trace,
             places: c.places,
@@ -397,13 +436,20 @@ impl Drain {
         let key = group_key(&entry, &self.header, skip, self.config.prefix_depth);
         let bucket = self.groups.entry(key).or_default();
         // Traces in one bucket have the same cause, so their messages differ only in values.
-        let keep_apart =
-            !bucket.merged && entry.trace.is_none() && tokens.len() - skip <= SHORT_MESSAGE;
+        let at_least = if entry.trace.is_some() {
+            Apart::Nothing
+        } else if tokens.len() - skip > SHORT_MESSAGE {
+            Apart::PlainWords
+        } else {
+            Apart::Words
+        };
         // Another `Drain` may have found too many variants of this message.
-        if keep_apart && tokens[skip..].iter().any(|t| t == WILDCARD) {
-            self.merge_variants(key);
+        let at_least = at_least.max(entry.apart);
+        if bucket.apart < at_least {
+            self.merge_variants(key, at_least);
             return self.add(entry, examples);
         }
+        let apart = bucket.apart;
         let Drain {
             config, clusters, ..
         } = self;
@@ -416,7 +462,7 @@ impl Drain {
             if template.len() != tokens.len() || clusters[idx].trace != entry.trace {
                 continue; // hash collision between buckets
             }
-            if keep_apart && !same_words(&template[skip..], &tokens[skip..]) {
+            if !apart.allows(&template[skip..], &tokens[skip..]) {
                 continue;
             }
             let sim = similarity(&template[skip..], &tokens[skip..]);
@@ -433,7 +479,7 @@ impl Drain {
                 let c = &mut clusters[idx];
                 for (i, (slot, tok)) in c.template.iter_mut().zip(tokens).enumerate() {
                     let tok: &str = tok.as_ref();
-                    if keep_apart && i >= skip {
+                    if apart == Apart::Words && i >= skip {
                         break; // only the kind of value differs, so the first one will do
                     }
                     if slot.as_str() != WILDCARD && slot.as_str() != tok {
@@ -454,7 +500,7 @@ impl Drain {
             None => {
                 let idx = clusters.len();
                 bucket.clusters.push(idx);
-                let too_many = keep_apart && bucket.clusters.len() > MAX_VARIANTS;
+                let too_many = apart != Apart::Nothing && bucket.clusters.len() > MAX_VARIANTS;
                 clusters.push(Cluster {
                     template: tokens.iter().map(|t| t.to_string()).collect(),
                     count: entry.count,
@@ -462,6 +508,7 @@ impl Drain {
                     first_line: entry.first_line,
                     flagged: entry.severity.flagged,
                     warning: entry.severity.warning,
+                    apart,
                     examples: examples
                         .iter()
                         .take(config.max_examples)
@@ -472,18 +519,18 @@ impl Drain {
                     places: entry.places,
                 });
                 if too_many {
-                    return self.merge_variants(key);
+                    return self.merge_variants(key, apart.next());
                 }
                 Some(idx)
             }
         }
     }
 
-    /// Turn a bucket of short messages into a normal one, as if it had always been. Returns where
-    /// the newest of its clusters is now.
-    fn merge_variants(&mut self, key: u64) -> Option<usize> {
+    /// Keep only these variants apart in a bucket from now on, as if it had always been so. Returns
+    /// where the newest of its clusters is now.
+    fn merge_variants(&mut self, key: u64, apart: Apart) -> Option<usize> {
         let bucket = self.groups.entry(key).or_default();
-        bucket.merged = true;
+        bucket.apart = apart;
         let mut newest = None;
         for idx in std::mem::take(&mut bucket.clusters) {
             let old = &mut self.clusters[idx];
@@ -509,6 +556,8 @@ struct Entry<'a> {
     count: u64,
     lines: u64,
     first_line: usize,
+    /// See [`Cluster::apart`].
+    apart: Apart,
     tally: Option<Tally>,
     trace: Option<TraceKind>,
     places: Places,
@@ -531,6 +580,7 @@ impl<'a> Entry<'a> {
             count: 1,
             lines: 1,
             first_line: line_no,
+            apart: Apart::default(),
             tally: None,
             trace,
             places: Places::default(),
@@ -593,11 +643,34 @@ fn group_key(entry: &Entry, header: &Header, skip: usize, depth: usize) -> u64 {
 }
 
 /// Do the lines differ only in values, such as `key=<HEX>` and `key=<NUM>`?
-fn same_words<T: AsRef<str>>(template: &[String], tokens: &[T]) -> bool {
-    template.iter().zip(tokens).all(|(t, tok)| {
-        let tok: &str = tok.as_ref();
-        t == tok || (t.contains('<') && tok.contains('<'))
+fn same_words(template: &[String], tokens: &[Cow<str>]) -> bool {
+    template
+        .iter()
+        .zip(tokens)
+        .all(|(t, tok)| t == tok || (t.contains('<') && tok.contains('<')))
+}
+
+/// Do the lines have the same plain words, except where a name is expected?
+/// `VM Started (Lifecycle Event)` and `VM Paused (Lifecycle Event)` don't, but
+/// `opened for user bob` and `opened for user eve` do.
+fn same_plain_words(template: &[String], tokens: &[Cow<str>]) -> bool {
+    (0..template.len()).all(|i| {
+        let (t, token) = (template[i].as_str(), tokens[i].as_ref());
+        t == token
+            || !is_plain_word(t)
+            || !is_plain_word(token)
+            || i > 0 && is_before_name(&tokens[i - 1])
     })
+}
+
+/// Only letters, apart from punctuation around them and hyphens, as in `half-open`. Not `eth0`, `db.example.com` or `user=bob`.
+fn is_plain_word(token: &str) -> bool {
+    let word = token.trim_matches(|c: char| c.is_ascii_punctuation() && c != '<' && c != '>');
+    !word.is_empty() && word.chars().all(|c| c.is_alphabetic() || c == '-')
+}
+
+fn is_before_name(token: &str) -> bool {
+    BEFORE_NAMES.iter().any(|w| w.eq_ignore_ascii_case(token))
 }
 
 /// Fraction of positions where the template matches the tokens.
@@ -648,11 +721,13 @@ pub(crate) fn is_value(token: &str) -> bool {
 }
 
 /// Parse on a single thread. Useful as a baseline for benchmarks.
+///
+/// It does the same as [`parse_parallel`], chunks included. Without them, some templates would be
+/// different, and so would their ids.
 pub fn parse(text: &str, config: &Config) -> Vec<Cluster> {
-    let header = Header::detect(&Sample::of(text), config.prefix_depth);
-    let mut drain = Drain::with_header(config.clone(), Arc::new(header));
-    drain.add_lines(&text.lines().collect::<Vec<_>>(), 1);
-    drain.into_clusters()
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build();
+    pool.expect("one more thread can be started")
+        .install(|| parse_parallel(text, config))
 }
 
 /// Parse using all CPU cores (see the module docs for how chunks are merged).
@@ -1084,9 +1159,10 @@ mod tests {
 
     #[test]
     fn an_error_word_in_a_wildcard_still_flags_the_pattern() {
-        let text = "INFO auth for alice has failed\nINFO auth for alice has timeout\n";
+        let text =
+            "INFO moved to pool for failover by hand\nINFO moved to pool for timeouts by hand\n";
         let clusters = parse(text, &Config::default());
-        assert_eq!(templates(&clusters), ["INFO auth for alice has <*>"]);
+        assert_eq!(templates(&clusters), ["INFO moved to pool for <*> by hand"]);
         assert!(clusters[0].flagged);
     }
 
@@ -1109,6 +1185,74 @@ mod tests {
                 ("port <NUM> is up".to_string(), 100),
             ]
         );
+    }
+
+    #[test]
+    fn one_different_word_keeps_a_few_long_messages_apart() {
+        let mut text = String::new();
+        for i in 0..200 {
+            let state = ["Started", "Paused", "Resumed"][i % 3];
+            text += &format!("[instance: {i}] VM {state} (Lifecycle Event)\n");
+            let user = ["alice", "bob", "eve"][i / 3 % 3];
+            text += &format!("session number {i} was opened for user {user} just now\n");
+            let host = ["db", "web"][i % 2];
+            text += &format!("connection {i} to {host}.example.com port 80 was closed\n");
+        }
+        assert_eq!(
+            both(&text),
+            [
+                ("[instance: <NUM>] VM Paused (Lifecycle Event)".into(), 67),
+                ("[instance: <NUM>] VM Resumed (Lifecycle Event)".into(), 66),
+                ("[instance: <NUM>] VM Started (Lifecycle Event)".into(), 67),
+                ("connection <NUM> to <*> port <NUM> was closed".into(), 200),
+                (
+                    "session number <NUM> was opened for user <*> just now".into(),
+                    200
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn many_names_do_not_hide_a_different_word() {
+        let mut text = String::new();
+        for i in 0..200 {
+            let state = ["installed", "unpacked", "half-removed"][i % 3];
+            let package = [
+                "zip", "tree", "jq", "less", "bc", "curl", "file", "vim", "nginx", "git",
+            ][i % 10];
+            text += &format!("status {state} {package}.deb 1.{i}\n");
+        }
+        let patterns: Vec<String> = both(&text).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(
+            patterns,
+            [
+                "status half-removed <*> <NUM>",
+                "status installed <*> <NUM>",
+                "status unpacked <*> <NUM>",
+            ]
+        );
+    }
+
+    /// Templates that chunks agree on can still change when they are merged, even with one chunk.
+    #[test]
+    fn ids_are_the_same_in_both_modes() {
+        // The second line is unlike the first, but not unlike what the first one's template becomes.
+        let text = "go now then a.x b.x c.x d.x\n\
+                    go now then e.x f.x g.x h.x\n\
+                    go now then a.x b.x c.x h.x\n\
+                    go now then a.x b.x z.x h.x\n";
+        for chunk_lines in [2, 50_000] {
+            let config = Config {
+                chunk_lines,
+                ..Config::default()
+            };
+            let ids = |c: Vec<Cluster>| c.iter().map(|c| (c.id(), c.count)).collect::<Vec<_>>();
+            assert_eq!(
+                ids(parse(text, &config)),
+                ids(parse_parallel(text, &config))
+            );
+        }
     }
 
     #[test]

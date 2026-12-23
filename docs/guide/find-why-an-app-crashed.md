@@ -62,6 +62,7 @@ first seen at line 5
 - **`caused at`** is the line closest to the error that isn't in a library. logscan knows the languages' own code, folders such as `node_modules` and `site-packages`, and common Java libraries by their package names. If only libraries are left, it shows theirs. If nothing useful is left, there is no `caused at`.
 - **The same crash** has the same types of errors, the same `caused at` and a similar message. Other crashes get an entry of their own.
 - **The count** is the number of crashes. The percentage is their share of the lines in the log, stack traces included.
+- **A stack trace that isn't an error**, such as one that Python adds to an `INFO` line with `stack_info=True`, belongs to the line above it and gets no `!!`.
 
 Stack traces also work [in a field of a JSON log](json-logs.md), and behind the prefixes that Docker, Kubernetes and syslog write. If `docker compose logs` mixes the lines of several containers, logscan puts each stack trace back together.
 

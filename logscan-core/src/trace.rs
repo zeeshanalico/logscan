@@ -10,6 +10,9 @@
 //! | Python              | `Traceback (most recent call last):`, `File "orders.py", line 42`  |
 //! | Rust                | `thread 'main' panicked at src/main.rs:42:5:`, `stack backtrace:`  |
 //!
+//! Not every trace is an error. Programs can also log where they are, as Python does with
+//! `stack_info=True`. Such a trace is part of the entry above it, and only that says how bad it is.
+//!
 //! What remains of a trace is its message, the error behind it, and the line of code that caused
 //! it: of the frames that aren't in a library, the one closest to the error.
 //!
@@ -40,6 +43,8 @@ pub(crate) const NO_MESSAGE: &str = "(stack trace without a message)";
 const MAX_WORDS: usize = 50;
 
 const TRACEBACK: &str = "Traceback (most recent call last):";
+/// Python's `stack_info=True`: where the program was when it wrote the line above.
+const STACK: &str = "Stack (most recent call last):";
 const GROUP_TRACEBACK: &str = "+ Exception Group Traceback (most recent call last):";
 /// Docker's `json-file` logs have every line of output in an object of its own.
 const DOCKER_OBJECT: &str = "{\"log\":\"";
@@ -60,7 +65,7 @@ pub(crate) struct Trace {
     pub types: String,
     /// The line of code that caused the error.
     pub location: Option<String>,
-    /// Not a list of what a healthy thread is doing.
+    /// Not a list of what a healthy thread is doing, or where a program was when it wrote a line.
     pub is_error: bool,
 }
 
@@ -218,6 +223,7 @@ fn evidence(body: &str) -> Option<Evidence> {
             .then_some(Evidence::Python),
         b't' => (panic_location(text).is_some()).then_some(Evidence::Panic),
         b'C' => (text.trim_end() == "Caused by:").then_some(Evidence::Causes),
+        b'S' if text.trim_end() == STACK => Some(Evidence::Python),
         b's' | b'S' => is_backtrace(text).then_some(Evidence::RustBacktrace),
         _ => None,
     }
@@ -277,6 +283,8 @@ struct Top {
     /// The type of the error, if it is on the head.
     head_type: String,
     is_error: bool,
+    /// The head has a level such as `INFO`, so this is only an error if the trace names one.
+    is_quiet: bool,
 }
 
 impl<'a> Source<'a> {
@@ -379,6 +387,8 @@ impl<'a> Source<'a> {
             types.push_str(error_type(&root.error));
         }
 
+        let is_unnamed = types.trim().is_empty();
+
         // Closest to the root cause first, unless only another error has frames of the user.
         let by_preference = |s: &&Section| match s.relation {
             Relation::Cause => 0,
@@ -407,7 +417,7 @@ impl<'a> Source<'a> {
             details: details.join(" "),
             types,
             location,
-            is_error: top.is_error,
+            is_error: top.is_error || top.is_quiet && !is_unnamed,
         };
         Some((trace, end))
     }
@@ -453,7 +463,9 @@ impl<'a> Source<'a> {
                 .or_else(|| error_inside(&body))
                 .map_or("", error_type)
                 .to_string(),
-            is_error: !body.starts_with("Trace: "), // `console.trace` in Node
+            // `console.trace` in Node starts with `Trace: `.
+            is_error: !body.starts_with("Trace: ") && !has_quiet_level(&body),
+            is_quiet: has_quiet_level(&body),
             ..Top::default()
         };
         if is_log_line(&body) {
@@ -570,6 +582,14 @@ impl<'a> Source<'a> {
         };
         let above = at.checked_sub(1).filter(|i| *i >= floor);
         let first = self.body(at);
+        if first.trim_end() == STACK {
+            top.is_error = false;
+            if let Some(i) = above.filter(|i| !self.is_blank(*i)) {
+                (top.start, top.head) = (i, Some(i));
+            }
+            let (section, end) = self.read_stack(at, at + MAX_LINES);
+            return (top, vec![section], end);
+        }
         if first.trim_start().starts_with("File ") {
             // `ERROR Traceback (most recent call last):`
             if let Some(i) = above.filter(|i| self.body(*i).trim_end().ends_with(TRACEBACK)) {
@@ -610,6 +630,10 @@ impl<'a> Source<'a> {
             sections.last_mut().expect("just added").relation = relation;
             i += 3;
         }
+        // With `stack_info=True`, an error is followed by where it was logged.
+        if i < self.len() && self.body(i).trim_end() == STACK {
+            i = self.read_stack(i, at + MAX_LINES).1;
+        }
         // Only what led directly to the last error matters: other errors were handled.
         let last = sections.len() - 1;
         let linked = sections[..last]
@@ -619,6 +643,23 @@ impl<'a> Source<'a> {
         sections.drain(..linked);
         sections.reverse();
         (top, sections, i)
+    }
+
+    /// Read the frames below [`STACK`] on line `at`. Unlike a traceback, no error follows.
+    fn read_stack(&self, at: usize, limit: usize) -> (Section, usize) {
+        let mut section = Section::new(Relation::Reported, "");
+        let mut i = at + 1;
+        while i < self.len() && i < limit {
+            let body = self.body(i);
+            if !body.starts_with("  ") || body.trim().is_empty() {
+                break;
+            }
+            if let Some(frame) = python_frame(body.trim()) {
+                section.add_closer(frame);
+            }
+            i += 1;
+        }
+        (section, i)
     }
 
     /// Read the frames that start on line `at`, and the error below them.
@@ -758,7 +799,8 @@ impl<'a> Source<'a> {
         let top = Top {
             start: head,
             head: Some(head),
-            is_error: true,
+            is_error: !has_quiet_level(&self.body(head)),
+            is_quiet: has_quiet_level(&self.body(head)),
             ..Top::default()
         };
         Some((top, sections, i))
@@ -1162,6 +1204,16 @@ fn has_error_level(body: &str) -> bool {
     })
 }
 
+/// Levels that mean that nothing is wrong.
+fn has_quiet_level(body: &str) -> bool {
+    level(body).is_some_and(|word| {
+        let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        ["trace", "debug", "info", "information", "notice", "verbose"]
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(word))
+    })
+}
+
 fn docker_output(line: &str) -> Option<Cow<'_, str>> {
     #[derive(Deserialize)]
     struct Object<'a> {
@@ -1460,6 +1512,59 @@ after 30 s
         let found = find(&lines);
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].lines.len(), found[0].is_error), (5, false));
+    }
+
+    /// The headline of every trace, and whether it is an error.
+    fn errors(text: &str) -> Vec<(String, bool)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let headline = |t: &Trace| (t.headline(&lines), t.is_error);
+        find(&lines).iter().map(headline).collect()
+    }
+
+    const PYTHON_STACK: &str = "Stack (most recent call last):\n\
+         \x20 File \"/app/main.py\", line 9, in <module>\n\
+         \x20   load()\n\
+         \x20 File \"/app/cache.py\", line 5, in load\n\
+         \x20   logger.info(\"cache miss\", stack_info=True)";
+
+    #[test]
+    fn python_stack_info_is_part_of_the_line_above() {
+        for line in [
+            "12:00:00 INFO cache miss",
+            "INFO:root:cache miss",
+            "cache miss",
+        ] {
+            let text = format!("{line}\n{PYTHON_STACK}\n{line}");
+            assert_eq!(errors(&text), [(line.to_string(), false)]);
+            assert_eq!(read(&text)[0].1, "load (/app/cache.py:5)");
+            assert_eq!(read(&text)[0].2, 6);
+        }
+        // After an error, it is where that was logged.
+        let error = "ERROR failed\nTraceback (most recent call last):\n\
+             \x20 File \"/app/orders.py\", line 5, in load\nKeyError: 'a'";
+        let text = format!("{error}\n{PYTHON_STACK}\n12:00:00 INFO up");
+        assert_eq!(errors(&text), [("ERROR failed KeyError: 'a'".into(), true)]);
+        assert_eq!(read(&text)[0].1, "load (/app/orders.py:5)");
+        assert_eq!(read(&text)[0].2, 9);
+    }
+
+    #[test]
+    fn a_trace_below_a_quiet_line_is_an_error_only_if_it_names_one() {
+        let frame = "\tat com.acme.App.main(App.java:3)";
+        for (head, is_error) in [
+            ("12:00:00 INFO who called this", false),
+            ("12:00:00 [debug] who called this", false),
+            ("12:00:00 WARN who called this", true),
+            ("who called this", true),
+            ("12:00:00 INFO retrying java.io.IOException: closed", true),
+            ("12:00:00 INFO retrying\njava.io.IOException: closed", true),
+        ] {
+            let text = format!("{head}\n{frame}");
+            assert_eq!(errors(&text)[0].1, is_error, "{head}");
+        }
+        let text =
+            format!("INFO retrying\n{frame}\nCaused by: java.io.IOException: closed\n{frame}");
+        assert!(errors(&text)[0].1);
     }
 
     #[test]

@@ -122,7 +122,7 @@ const MAX_NESTING: usize = 3;
 struct Field {
     path: String,
     value: Value,
-    /// This was a stack trace, and now is only its error.
+    /// This was the stack trace of an error, and now is only that error.
     is_trace: bool,
 }
 
@@ -130,7 +130,7 @@ struct Field {
 pub(crate) struct JsonLine {
     /// Masked.
     pub tokens: Vec<Cow<'static, str>>,
-    /// Set if one of the fields has a stack trace.
+    /// Set if one of the fields has the stack trace of an error.
     pub trace: Option<TraceKind>,
 }
 
@@ -184,16 +184,21 @@ pub(crate) fn read_json(line: &str) -> Option<JsonLine> {
 
 /// If the message or a field has a stack trace, leave only its error there.
 fn take_trace(message: &mut Option<String>, fields: &mut Vec<Field>) -> Option<TraceKind> {
+    // Where a healthy program was when it logged, as from Python's `stack_info=True`.
+    fields.retain(|f| {
+        let trace = f.value.as_str().and_then(split_trace);
+        trace.is_none_or(|(_, kind)| kind.is_some())
+    });
     let in_message = message.as_deref().and_then(split_trace);
     let (text, kind) = match in_message {
         Some((text, kind)) => {
             *message = Some(text.clone());
-            (text, kind)
+            (text, kind?)
         }
         None => {
             let (i, text, kind) = fields.iter().enumerate().find_map(|(i, field)| {
                 let (text, kind) = split_trace(field.value.as_str()?)?;
-                Some((i, text, kind))
+                Some((i, text, kind?))
             })?;
             fields[i].value = Value::String(text.clone());
             fields[i].is_trace = true;
@@ -205,8 +210,8 @@ fn take_trace(message: &mut Option<String>, fields: &mut Vec<Field>) -> Option<T
     Some(kind)
 }
 
-/// The text of a field without its stack trace.
-fn split_trace(text: &str) -> Option<(String, TraceKind)> {
+/// The text of a field without its stack trace. There is no `TraceKind` if that isn't an error.
+fn split_trace(text: &str) -> Option<(String, Option<TraceKind>)> {
     if !text.contains('\n') {
         return None;
     }
@@ -217,13 +222,11 @@ fn split_trace(text: &str) -> Option<(String, TraceKind)> {
         Some(first) => format!("{first} {}", trace.headline(&lines)),
         None => trace.headline(&lines),
     };
-    Some((
-        text,
-        TraceKind {
-            types: trace.types,
-            location: trace.location,
-        },
-    ))
+    let kind = trace.is_error.then_some(TraceKind {
+        types: trace.types,
+        location: trace.location,
+    });
+    Some((text, kind))
 }
 
 /// Is the line a JSON object that [`tokenize_json`] understands?
@@ -561,6 +564,19 @@ mod tests {
             r#"{"a":null}"#,
         ] {
             assert!(tokenize_json(line).is_none(), "line {line}");
+        }
+    }
+
+    #[test]
+    fn a_stack_trace_without_an_error_is_left_out() {
+        let stack = r#"Stack (most recent call last):\n  File \"/app/main.py\", line 9, in <module>\n    fail_over()"#;
+        for line in [
+            format!(r#"{{"level":"INFO","message":"cache miss","stack_info":"{stack}"}}"#),
+            format!(r#"{{"level":"INFO","message":"cache miss\n{stack}"}}"#),
+        ] {
+            let json = read_json(&line).unwrap();
+            assert_eq!(json.tokens.join(" "), "INFO cache miss");
+            assert_eq!(json.trace, None);
         }
     }
 

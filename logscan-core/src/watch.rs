@@ -582,20 +582,42 @@ Exception in thread \"main\" java.lang.IllegalStateException: no order 7
         let line =
             |i: usize, text: &str| format!("Dec 10 06:55:{:02} web app[{i}]: {text}\n", i % 60);
         let mut test = Test::new(false);
-        let mut found = test.new_after(line(1, "error db gone"));
-        found.extend(test.new_after(line(2, "error disk full")));
+        let mut found = test.new_after(line(1, "error db.gone"));
+        found.extend(test.new_after(line(2, "error disk.full")));
         assert_eq!(found.len(), 1, "{found:?}");
         for i in 3..500 {
             let text = [
                 "started",
                 "job 7 done",
                 "GET /users/3 200 ok",
-                "error db gone",
+                "error db.gone",
             ][i % 4];
             found.extend(test.new_after(line(i, text)));
         }
         assert_eq!(found.len(), 2, "{found:?}");
-        assert!(found[1].ends_with("error disk full"));
+        assert!(found[1].ends_with("error disk.full"));
+    }
+
+    #[test]
+    fn errors_that_differ_in_one_word_are_both_new() {
+        let mut test = Test::new(false);
+        let error =
+            |i: usize, state: &str| format!("ERROR [instance: {i}] VM {state} by the host\n");
+        assert_eq!(test.new_after(error(1, "stopped")).len(), 1);
+        assert_eq!(test.new_after(error(2, "destroyed")).len(), 1);
+        assert!(test.new_after(error(3, "stopped")).is_empty());
+        assert!(test.new_after(error(4, "destroyed")).is_empty());
+    }
+
+    #[test]
+    fn a_stack_below_an_info_line_is_not_reported() {
+        let stack =
+            "Stack (most recent call last):\n  File \"/app/main.py\", line 9, in load\n    x()\n";
+        let mut test = Test::new(false);
+        test.add("INFO cache miss\n");
+        assert!(test.wait(700).is_empty());
+        assert!(test.new_after(stack).is_empty());
+        assert_eq!(test.new_after(format!("ERROR lost\n{stack}")).len(), 1);
     }
 
     #[test]
