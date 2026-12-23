@@ -253,7 +253,7 @@ fn run_summarize(args: &SummarizeArgs) -> Result<String> {
     }
     Ok(format!(
         "{}\nDrill down: call `show` with {} and a pattern id",
-        render_text(&summary),
+        with_parameter_names(&render_text(&summary)),
         these(&args.files)
     ))
 }
@@ -272,7 +272,7 @@ fn run_diff(args: &DiffArgs) -> Result<String> {
     }
     Ok(format!(
         "{}\nDrill down: call `show` with {}, a pattern id and the same `since`",
-        render_comparison(&comparison),
+        with_parameter_names(&render_comparison(&comparison)),
         these(&args.files)
     ))
 }
@@ -306,7 +306,15 @@ fn run_trace(args: &TraceArgs) -> Result<String> {
     if args.json {
         return Ok(serde_json::to_string_pretty(&request)?);
     }
-    Ok(render_request(&request))
+    Ok(with_parameter_names(&render_request(&request)))
+}
+
+/// The text is written for the command line, where the budget is an option.
+fn with_parameter_names(text: &str) -> String {
+    text.replace(
+        "to fit the token budget; raise --max-tokens",
+        "to fit the token budget; raise max_tokens",
+    )
 }
 
 fn config_with(similarity: f64) -> Result<Config> {

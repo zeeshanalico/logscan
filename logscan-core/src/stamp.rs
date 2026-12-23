@@ -8,6 +8,7 @@
 //! | two-digit year first (Spark)                       | `26/12/04 14:02:11`               |
 //! | web server access logs, Tomcat                     | `04/Dec/2026:14:02:11 +0200`      |
 //! | `ctime`, Apache errors                             | `Fri Dec  4 14:02:11 2026`        |
+//! | `java.util.logging`                                | `Dec 04, 2026 2:02:11 PM`         |
 //! | syslog, without a year                             | `Dec  4 14:02:11`                 |
 //! | Android and klog, without a year                   | `12-04 14:02:11.123`, `I1204 ...` |
 //! | time of day only                                   | `14:02:11.123`                    |
@@ -91,6 +92,7 @@ fn find_in_text(line: &str) -> Option<(Stamp, Layout)> {
     let mut at_boundary = true;
     let mut after_number = false; // does the word before start with a digit?
     let mut number = false; // does this word?
+    let mut after_name = false; // is the word before the `|` of `web_1  | 14:02:11`?
     let mut i = 0;
     while i < bytes.len().min(MAX_BYTES) {
         let b = bytes[i];
@@ -111,6 +113,7 @@ fn find_in_text(line: &str) -> Option<(Stamp, Layout)> {
             // Bare numbers and times deep in a line are more likely to be something else.
             let max_word = match stamp {
                 Some(s) if s.detail == Detail::Time && after_number => 0,
+                Some(s) if s.detail == Detail::Time && after_name => 3,
                 Some(s) if !epoch && s.detail != Detail::Time => MAX_WORDS,
                 _ => 2,
             };
@@ -127,6 +130,7 @@ fn find_in_text(line: &str) -> Option<(Stamp, Layout)> {
         if b.is_ascii_whitespace() && !bytes[i + 1..].first().is_some_and(u8::is_ascii_whitespace) {
             words += 1;
             after_number = number;
+            after_name = words == 2 && bytes[..i].trim_ascii_end().ends_with(b" |");
             number = false;
             if words == MAX_WORDS {
                 return None;
@@ -273,8 +277,10 @@ impl<'a> Cursor<'a> {
         }
         let parts = self.attempt(|c| {
             let (mut date, mut detail) = c.date()?;
-            c.attempt(|c| c.one_of(b"T:-").map(drop))
-                .or_else(|| c.spaces())?;
+            c.attempt(|c| c.one_of(b"T:-").map(drop)).or_else(|| {
+                c.one_of(b",");
+                c.spaces()
+            })?;
             let compact = |c: &mut Self| {
                 let time = c.digits(2)? * HOUR + c.digits(2)? * MINUTE + c.digits(2)? * SECOND;
                 (time < DAY).then_some(time)
@@ -385,6 +391,7 @@ impl<'a> Cursor<'a> {
                 c.spaces()?;
                 let d = c.up_to_two_digits(1)?;
                 let y = c.attempt(|c| {
+                    c.one_of(b",");
                     c.spaces()?;
                     let y = year(c.digits(4)?)?;
                     ends_word(c.rest).then_some(y)
@@ -437,7 +444,12 @@ impl<'a> Cursor<'a> {
     /// Reads `AM` or `PM`. In a log, lowercase ones must follow the time without a space, because
     /// `am` is also a word.
     fn is_afternoon(&mut self, typed: bool) -> Option<bool> {
-        let spaced = self.spaces().is_some();
+        let mut spaced = self.spaces().is_some();
+        // Recent versions of Java write a narrow space that doesn't break.
+        if let Some(rest) = self.rest.strip_prefix("\u{202f}".as_bytes()) {
+            self.rest = rest;
+            spaced = true;
+        }
         let (half, rest) = self.rest.split_at_checked(2)?;
         let afternoon = match half {
             b"AM" => false,
@@ -557,6 +569,13 @@ mod tests {
             ("[Fri Dec 04 14:02:11.123456 2026] [error] up", 123, None),
             ("Fri Dec  4 14:02:11 UTC 2026 up", 0, Some(0)),
             ("Dec 4 2026 14:02:11 router: up", 0, None),
+            ("Dec 04, 2026 2:02:11 PM com.acme.Orders load", 0, None),
+            ("Dec 4, 2026, 2:02:11 PM com.acme.Orders load", 0, None),
+            (
+                "Dec 4, 2026, 2:02:11\u{202f}PM com.acme.Orders load",
+                0,
+                None,
+            ),
             ("1796392931.123 up", 123, Some(0)),
             ("- 1796392931 2005.06.03 R02 up", 0, Some(0)),
             ("INFO 2026-12-04 14:02:11 up", 0, None),
@@ -658,6 +677,7 @@ mod tests {
         }
         for line in [
             "14:02:11,123 INFO up",
+            "web_1  | 14:02:11,123 INFO up",
             "[14:02:11.123] up",
             "INFO 14:02:11.123 up",
         ] {

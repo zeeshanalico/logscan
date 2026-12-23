@@ -82,9 +82,11 @@ The timestamp must be near the start of the line, or in a time field of a [JSON 
 | Android, klog | `12-04 14:02:11.123`, `I1204 14:02:11.123` |
 | Spark | `26/12/04 14:02:11` |
 | With AM or PM | `2026-12-04 2:02:11 PM` |
+| Java's own logging | `Dec 04, 2026 2:02:11 PM` |
 | Time only | `14:02:11.123` |
 | Seconds or milliseconds since 1970 | `1796392931` |
 
 - `12/04/2026` is not read, because it can mean April or December.
 - A line without a timestamp, such as part of a stack trace, gets the time of the line above it.
+- So does a line from a wrong clock, for example `1970-01-01` in the middle of today's log. A note in the output says how many there are. This needs times with a year, and at most 1 in 20 may be wrong.
 - syslog leaves out the year, and some logs leave out the date. logscan works out where a new year or day starts from the order of the lines. In a log that has only times, a quiet period of a day or longer can't be noticed.

@@ -131,6 +131,20 @@ async fn show_returns_the_requested_number_of_lines() {
     client.cancel().await.unwrap();
 }
 
+/// The command line's name for it, `--max-tokens`, would mean nothing to an AI.
+#[tokio::test]
+async fn the_budget_is_called_by_its_parameter_name() {
+    let mut log = NamedTempFile::new().unwrap();
+    for word in ["apple", "berry", "cherry", "grape", "lemon", "melon"] {
+        writeln!(log, "{} --max-tokens", [word; 40].join(" ")).unwrap();
+    }
+    let client = connect().await;
+    let args = json!({ "file": log.path(), "max_tokens": 400 });
+    let result = call(&client, "summarize", args).await;
+    assert!(text(&result).contains("raise max_tokens to see"));
+    client.cancel().await.unwrap();
+}
+
 #[tokio::test]
 async fn diff_and_times_read_the_timestamps() {
     let mut log = NamedTempFile::new().unwrap();
