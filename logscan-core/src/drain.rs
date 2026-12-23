@@ -31,7 +31,7 @@
 //!
 //! ## Memory
 //!
-//! [`parse_reader`] does the same without loading the log. It reads the log twice, first to find
+//! [`parse_reader`] does the same without loading a large log. It goes through it twice, first to find
 //! the header, and keeps only a few chunks in memory at a time.
 //!
 //! ## Several files
@@ -596,9 +596,8 @@ pub fn parse_reader(input: impl Read + Seek + Send, config: &Config) -> io::Resu
 pub(crate) fn parse_logs(blocks: &mut Blocks, config: &Config) -> io::Result<Vec<Cluster>> {
     let samples = read_samples(blocks)?;
     parse_blocks(blocks, &samples, config, |drain, block| {
-        let first_line = block.first_line;
-        let text = block.into_text();
-        drain.add_lines(&text.lines().collect::<Vec<_>>(), first_line + 1);
+        let lines: Vec<&str> = block.text.lines().collect();
+        drain.add_lines(&lines, block.first_line + 1);
     })
 }
 
@@ -612,14 +611,12 @@ pub(crate) fn parse_timed(
     slots: &Slots,
 ) -> io::Result<Vec<Cluster>> {
     parse_blocks(blocks, samples, config, |drain, block| {
-        let first_line = block.first_line;
         let mut clock = timeline.clock(block.file, block.index);
-        let text = block.into_text();
-        let lines: Vec<&str> = text.lines().collect();
+        let lines: Vec<&str> = block.text.lines().collect();
         let moments: Option<Vec<Moment>> = clock
             .as_mut()
             .map(|clock| lines.iter().map(|line| clock.read(line)).collect());
-        drain.add_timed_lines(&lines, first_line + 1, moments.as_deref(), slots);
+        drain.add_timed_lines(&lines, block.first_line + 1, moments.as_deref(), slots);
     })
 }
 
@@ -627,7 +624,7 @@ fn parse_blocks(
     blocks: &mut Blocks,
     samples: &[Sample],
     config: &Config,
-    add_block: impl Fn(&mut Drain, Block) + Sync,
+    add_block: impl Fn(&mut Drain, &Block) + Sync,
 ) -> io::Result<Vec<Cluster>> {
     let formats = Formats::detect(samples, config.prefix_depth);
     let drain = |format: usize| Drain::with_header(config.clone(), formats.headers[format].clone());

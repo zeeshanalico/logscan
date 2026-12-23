@@ -485,24 +485,24 @@ fn search(
 /// The entries of a block that have one of the ids, and also the first or last one if the entry may
 /// have more lines in another block.
 fn search_block(
-    block: Block,
+    block: &Block,
     needles: &[Needle],
     timeline: Option<&Timeline>,
 ) -> (Vec<Found>, Inside) {
     let (file, index, first_line) = (block.file, block.index, block.first_line);
-    let text = block.into_text();
+    let text = block.text.as_str();
     let mut inside = Inside::default();
     // Where each of the ids is.
     let mut places: [Vec<usize>; MAX_IDS] = Default::default();
     for (i, needle) in needles.iter().enumerate() {
-        needle.each(&text, |start, end, on_its_own| {
+        needle.each(text, |start, end, on_its_own| {
             if on_its_own {
                 places[i].push(start);
             } else if i == 0 {
                 inside.count += 1;
                 inside
                     .first
-                    .get_or_insert_with(|| word_at(&text, start, end));
+                    .get_or_insert_with(|| word_at(text, start, end));
             }
         });
     }

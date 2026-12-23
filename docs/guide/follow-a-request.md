@@ -70,6 +70,6 @@ Any text that only the lines of one request have works as an id, such as an orde
 
 ## Speed
 
-On a cloud machine with 4 virtual CPUs, 10 million lines (650 MB) in 8 files take 1 to 2 seconds, and 4 to 5 seconds as `.gz`. Memory stays under 0.2 GB.
+On a cloud machine with 4 virtual CPUs, 10 million lines (650 MB) in 8 files take 1 to 2 seconds, and 4 to 5 seconds as `.gz`. Memory stays under 0.3 GB.
 
 Next: [options reference](options.md#logscan-trace).

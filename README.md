@@ -153,7 +153,7 @@ pattern is in. [The guide](docs/guide/analyze-several-log-files.md) has an examp
 
 - **Files with the same header share patterns.** The header is found for each file, and files whose headers
   match, or differ only in a word such as the host, are merged in one Drain ([`header.rs`](logscan-core/src/header.rs)).
-- **gzip is unpacked again in every pass** instead of to disk or memory ([`files.rs`](logscan-core/src/files.rs)).
+- **gzip is unpacked in memory**, and again in every pass if the logs are larger than 128 MB together, but never to disk ([`files.rs`](logscan-core/src/files.rs)).
 - **The oldest file is read first**, going by the timestamps in a sample of each. Every command does this, so
   that ids are the same in all of them ([`timeline.rs`](logscan-core/src/timeline.rs)).
 

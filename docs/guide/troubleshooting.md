@@ -64,7 +64,7 @@ cut -d' ' -f1,2,4- app.log | logscan summarize -
 
 ## Stack traces are split up
 
-Versions up to 0.2.0 treat every line separately. [Update](install.md#update-or-remove-it) to get [one entry for each crash](find-why-an-app-crashed.md), for Java, Python, Node and Rust.
+Versions before 0.3.0 treat every line separately. [Update](install.md#update-or-remove-it) to get [one entry for each crash](find-why-an-app-crashed.md), for Java, Python, Node and Rust.
 
 If a newer version still splits yours, its language or format isn't supported yet. Take the "first at line" number of the line with the error and print the lines around it with `sed -n '100,140p' app.log`.
 
