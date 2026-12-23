@@ -9,7 +9,8 @@
 //! 3. Then come those with a word such as "cannot" or "lost" (see [`TROUBLE_WORDS`]). At least a
 //!    tenth of the budget is kept for them, because a log can have many errors that always occur.
 //! 4. Then come the other rare patterns. Rare ones are printed with a raw example line, or as
-//!    just that line if there is only one.
+//!    just that line if there is only one. Of a burst of rare lines, such as when a program
+//!    starts, only the first come before those from the rest of the log.
 //! 5. Any budget left over goes back to frequent patterns.
 //!
 //! A long header of times, hosts and other values that vary is mostly left out of the text, but
@@ -213,6 +214,9 @@ pub(crate) const MAX_CHARS: usize = 200;
 /// What a pattern is about is almost always at its start.
 const FREQUENT_CHARS: usize = 120;
 const RARE_CHARS: usize = 160;
+
+/// Rare patterns that first appear at most this many lines apart belong to one burst.
+const BURST_GAP: usize = 10;
 
 /// Shares of the budget: how much may be spent after listing the most frequent patterns, then the
 /// rare errors, then what looks like trouble. Whatever didn't fit gets another chance afterwards.
@@ -487,6 +491,29 @@ struct Source {
     notes: Vec<String>,
 }
 
+/// Order rare patterns so that each part of the log is heard: the first one of every burst, then
+/// the second ones, and so on. A program that starts writes many lines only once, and in line order
+/// those would take the place of a single odd line later on.
+fn spread(mut order: Vec<usize>, patterns: &[Pattern]) -> Vec<usize> {
+    order.sort_by_key(|&i| patterns[i].first_line);
+    let mut place = 0;
+    // The first lines of a log are part of a burst too: a program is starting.
+    let mut last = 0;
+    let mut ranked: Vec<(usize, usize)> = Vec::with_capacity(order.len());
+    for i in order {
+        let line = patterns[i].first_line;
+        place = if line - last <= BURST_GAP {
+            place + 1
+        } else {
+            0
+        };
+        last = line;
+        ranked.push((place, i));
+    }
+    ranked.sort_by_key(|&(place, i)| (place, patterns[i].count, patterns[i].first_line));
+    ranked.into_iter().map(|(_, i)| i).collect()
+}
+
 /// Choose the patterns that fit the budget. `patterns` must be sorted like
 /// [`crate::Drain::into_clusters`] does.
 fn pick(mut patterns: Vec<Pattern>, total: u64, source: Source, opts: &SummaryOptions) -> Summary {
@@ -525,6 +552,8 @@ fn pick(mut patterns: Vec<Pattern>, total: u64, source: Source, opts: &SummaryOp
         .collect();
     let (rare_trouble, other_rare): (Vec<usize>, Vec<usize>) =
         other_rare.into_iter().partition(|&i| looks_bad[i]);
+    let other_rare = spread(other_rare, &patterns);
+    let rare_trouble = spread(rare_trouble, &patterns);
     let common_trouble: Vec<usize> = (common_order.iter().copied())
         .filter(|&i| looks_bad[i])
         .rev()
@@ -939,6 +968,35 @@ mod tests {
     }
 
     /// A log in which more errors always occur than fit, and many lines occur once.
+    #[test]
+    fn a_burst_of_rare_lines_does_not_hide_a_single_one() {
+        // Words without digits, so that every line is a pattern of its own.
+        let word = |i: usize| -> String {
+            [i / 26, i % 26]
+                .map(|n| (b'a' + n as u8) as char)
+                .iter()
+                .collect()
+        };
+        let mut text = String::new();
+        for i in 0..200 {
+            let (a, b) = (word(i), word(i + 300));
+            text.push_str(&format!("{a}{b} {b}{a} module {a} ready\n"));
+        }
+        for i in 0..2000 {
+            text.push_str(&format!("request {i} served\n"));
+            if i == 1500 {
+                text.push_str("nobody expects the purple giraffe\n");
+            }
+        }
+        let options = SummaryOptions {
+            max_tokens: 1000,
+            ..Default::default()
+        };
+        let summary = summarize(&crate::parse(&text, &Config::default()), &options);
+        assert!(summary.omitted_patterns > 0);
+        assert!(summary.rare.iter().any(|p| p.template.contains("giraffe")));
+    }
+
     #[test]
     fn trouble_is_shown_in_a_very_varied_log() {
         let mut text = String::new();
