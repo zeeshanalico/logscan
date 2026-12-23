@@ -180,7 +180,8 @@ fn is_stamped_frame(line: &str) -> bool {
         .windows(2)
         .enumerate()
         .any(|(i, w)| w[0] == b' ' && matches!(w[1], b' ' | b'\t') && starts(i));
-    (indented || (line.ends_with(':') && line.contains("' panicked at ")))
+    // Lines such as `Traceback (most recent call last):` and `Caused by:` end with a colon.
+    (indented || line.ends_with(':'))
         && prefix::split_stamp(line).is_some_and(|body| evidence(body).is_some())
 }
 
@@ -591,24 +592,28 @@ impl<'a> Source<'a> {
             i = end;
             sections.push(section);
             // An empty line, how the errors are related, an empty line, and the next traceback.
-            if i + 3 >= self.len() || !self.is_blank(i) || !self.is_blank(i + 2) {
+            // The system journal leaves out empty lines.
+            let after_blank = |i: usize| i + usize::from(i < self.len() && self.is_blank(i));
+            let link = after_blank(i);
+            let next = after_blank(link + 1);
+            if next >= self.len() {
                 break;
             }
             let relation = if self
-                .body(i + 1)
+                .body(link)
                 .contains("direct cause of the following exception")
             {
                 Relation::Cause
-            } else if self.body(i + 1).contains("another exception occurred") {
+            } else if self.body(link).contains("another exception occurred") {
                 Relation::Handled
             } else {
                 break;
             };
-            if self.evidence(i + 3) != Some(Evidence::Python) {
+            if self.evidence(next) != Some(Evidence::Python) {
                 break;
             }
             sections.last_mut().expect("just added").relation = relation;
-            i += 3;
+            i = next;
         }
         // Only what led directly to the last error matters: other errors were handled.
         let last = sections.len() - 1;
@@ -1436,6 +1441,75 @@ after 30 s
             .collect();
         assert_eq!(read(&docker).len(), 1);
         assert_eq!(read(&docker)[0].1, "com.acme.Db$Query.run(Db.java:88)");
+    }
+
+    /// Groups and Rust errors have no frames that look like those of other languages.
+    #[test]
+    fn a_time_may_be_in_front_of_any_trace() {
+        let group = "\
+ERROR job failed
+  + Exception Group Traceback (most recent call last):
+  |   File \"/app/jobs.py\", line 7, in run
+  |     raise ExceptionGroup(\"many\", errors)
+  | ExceptionGroup: many (1 sub-exception)
+  +-+---------------- 1 ----------------
+    | ValueError: bad id
+    +------------------------------------
+";
+        let anyhow = "\
+Error: could not load config
+
+Caused by:
+    0: open file
+    1: No such file or directory (os error 2)
+";
+        for text in [group, anyhow] {
+            let plain = read(text);
+            assert_eq!(plain.len(), 1, "{plain:?}");
+            for prefix in [
+                "2026-12-04T14:02:11.123456789Z ",
+                "2026-12-04T14:02:11.123456789Z stderr F ",
+                "Dec  4 14:02:11 host app[71]: ",
+            ] {
+                let lines = text.lines().map(|line| format!("{prefix}{line}\n"));
+                let (error, location, n) = plain[0].clone();
+                let expected = [(format!("{prefix}{error}"), location, n)];
+                assert_eq!(read(&lines.collect::<String>()), expected);
+            }
+        }
+    }
+
+    /// Editors and other tools remove the space at the end of `app[71]: `, and the system journal
+    /// leaves out empty lines.
+    #[test]
+    fn empty_lines_may_be_shorter_or_missing() {
+        let text = "\
+Traceback (most recent call last):
+  File \"/app/orders.py\", line 4, in load
+KeyError: 'id'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File \"/app/orders.py\", line 9, in handle
+RuntimeError: no order
+";
+        for prefix in [
+            "",
+            "2026-12-04T14:02:11Z ",
+            "2026-12-04T14:02:11Z stdout F ",
+            "Dec  4 14:02:11 host app[71]: ",
+            "[pod/web-7d9f/app] ",
+        ] {
+            for (keep_empty, n) in [(true, 9), (false, 7)] {
+                let lines = text.lines().filter(|line| keep_empty || !line.is_empty());
+                let lines = lines.map(|line| format!("{prefix}{line}").trim_end().to_string());
+                let traces = read(&lines.collect::<Vec<_>>().join("\n"));
+                let error = "RuntimeError: no order Caused by: KeyError: 'id'";
+                let location = "load (/app/orders.py:4)".to_string();
+                assert_eq!(traces, [(format!("{prefix}{error}"), location, n)]);
+            }
+        }
     }
 
     #[test]

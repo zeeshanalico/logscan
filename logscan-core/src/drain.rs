@@ -220,9 +220,21 @@ impl Cluster {
             }
             h.write(t.as_bytes());
         }
-        if let Some(location) = self.location() {
-            h.write(b" at ");
-            h.write(location.as_bytes());
+        if let Some(trace) = &self.trace {
+            match &trace.location {
+                Some(location) => {
+                    h.write(b" at ");
+                    h.write(location.as_bytes());
+                }
+                // The same text can also be a line of its own.
+                None => h.write(b" trace"),
+            }
+            // Traces with different types of errors are different patterns.
+            let is_shown = |name: &str| self.template.iter().any(|t| t.contains(name));
+            if !trace.types.split(' ').all(is_shown) {
+                h.write(b" of ");
+                h.write(trace.types.as_bytes());
+            }
         }
         // `job fail7 done` and `job x7 done` are different patterns with the same template,
         // `job <ID> done`. If the template doesn't show the error, only the id tells them apart.
@@ -548,7 +560,7 @@ impl<'a> Entry<'a> {
             .tokens
             .extend(words.map(|w| Cow::Owned(mask_token(w).into_owned())));
         if entry.tokens.is_empty() {
-            entry.tokens.push(trace::NO_MESSAGE.into());
+            entry.tokens = tokenize(trace::NO_MESSAGE);
         }
         entry.severity.flagged |= trace.is_error;
         let is_blank = |i: &&usize| lines[**i].trim().is_empty();
@@ -1141,6 +1153,17 @@ mod tests {
             ..clusters[0].clone()
         };
         assert_eq!(visible(true).id(), visible(false).id());
+    }
+
+    #[test]
+    fn a_line_and_a_stack_trace_with_the_same_text_have_different_ids() {
+        let text = "ERROR parse failed\nINFO started\n\
+                    ERROR parse failed\n\tat java.util.List.get(List.java:9)\n";
+        let clusters = parse(text, &Config::default());
+        let errors: Vec<&Cluster> = clusters.iter().filter(|c| c.flagged).collect();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0].template, errors[1].template);
+        assert_ne!(errors[0].id(), errors[1].id());
     }
 
     #[test]
