@@ -1,4 +1,4 @@
-"""Measure how accurate logscan 0.1.1 is on 16 real, hand-labelled logs.
+"""Measure how accurate logscan 0.3.0 is on 16 real, hand-labelled logs.
 
     cargo build --release
     python run.py                # downloads the logs to data/, writes results/*.csv
@@ -28,11 +28,18 @@ LOGS = (
     "Thunderbird Windows Zookeeper"
 ).split()
 
-BUDGETS = [2000, 500, 8000]  # logscan's default, a smaller one and a larger one
+# logscan's default, a smaller one and a larger one. The other two give summaries as long as 500 and
+# 8,000 did in 0.1.1, which counted 4 characters per token.
+BUDGETS = [3400, 800, 12800]
+CHARS_PER_TOKEN = 2.5  # as logscan estimates it
 SEEDS = range(5)
 REPEATS = [1, 5]  # how many times a hidden error is written to the log
 
-# Copied from logscan-core 0.1.1: a pattern with one of these gets `!!` and goes first.
+# Messages in the first file were also used to improve logscan after 0.1.1. The second was written
+# afterwards, so that it can't have been tuned for.
+MESSAGE_FILES = {"original": "messages.csv", "new": "messages-new.csv"}
+
+# Copied from logscan-core 0.3.0: a pattern with one of these gets `!!` and goes first.
 ERROR_WORDS = (
     "error fatal panic exception fail timeout refused denied critical abort"
 ).split()
@@ -131,7 +138,7 @@ def visibility(result, summary, targets):
         pattern = result["patterns"][p]
         # Only rare patterns come with an example, which is their first line.
         example_is_target = p in summary["rare"] and pattern["first_line"] - 1 in targets
-        if example_is_target or pattern["count"] == counts[p]:
+        if example_is_target or pattern["lines"] == counts[p]:
             return "shown"
     return "mixed" if listed else "left out"
 
@@ -182,12 +189,13 @@ def hide(lines, rows, message, repeats, rng):
 
 
 def measure_hidden(job):
-    log, lines, rows, source, message, repeats, seed = job
+    log, lines, rows, message_set, source, message, repeats, seed = job
     rng = random.Random(f"{log} {message} {repeats} {seed}")
     hidden, targets = hide(lines, rows, message, repeats, rng)
     result = probe(hidden)
     return {
         "log": log,
+        "set": message_set,
         "source": source,
         "message": message,
         "error_word": has_error_word(message),
@@ -207,8 +215,8 @@ def measure_compression(log, whole, lines):
         yield {
             "log": log,
             "max_tokens": summary["max_tokens"],
-            "log_tokens": round(chars / 4),
-            "summary_tokens": round(len(summary["text"]) / 4),
+            "log_tokens": round(chars / CHARS_PER_TOKEN),
+            "summary_tokens": round(len(summary["text"]) / CHARS_PER_TOKEN),
             "times_smaller": round(chars / len(summary["text"]), 1),
             "patterns": len(whole["patterns"]),
             "patterns_left_out": len(whole["patterns"]) - listed,
@@ -242,12 +250,14 @@ def main():
         logs = {log: load(log) for log in LOGS}
         whole = dict(zip(LOGS, pool.map(probe, (lines for lines, _ in logs.values()))))
 
-        with open(HERE / "messages.csv", encoding="utf-8", newline="") as f:
-            messages = [(row["source"], row["message"]) for row in csv.DictReader(f)]
+        messages = []
+        for message_set, name in MESSAGE_FILES.items():
+            with open(HERE / name, encoding="utf-8", newline="") as f:
+                messages += [(message_set, *row.values()) for row in csv.DictReader(f)]
         jobs = [
-            (log, *logs[log], source, message, repeats, seed)
+            (log, *logs[log], *message, repeats, seed)
             for log in LOGS
-            for source, message in messages
+            for message in messages
             for repeats in REPEATS
             for seed in SEEDS
         ]
@@ -273,11 +283,12 @@ def main():
         print(f"  mean {key}: {sum(row[key] for row in grouping) / len(grouping):.3f}")
     print_visibility("Labelled types with a single line", rare)
     print_visibility("Types that BGL's operators marked as alerts", alerts)
-    for repeats in REPEATS:
-        print_visibility(
-            f"Hidden errors, written {repeats}x",
-            [row for row in hidden if row["repeats"] == repeats],
-        )
+    for message_set in MESSAGE_FILES:
+        for repeats in REPEATS:
+            print_visibility(
+                f"Hidden errors, {message_set} messages, written {repeats}x",
+                [r for r in hidden if (r["set"], r["repeats"]) == (message_set, repeats)],
+            )
     print("\nCompression")
     for row in compression:
         print("  " + "  ".join(f"{v:>11}" for v in row.values()))

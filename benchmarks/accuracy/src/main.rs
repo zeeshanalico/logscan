@@ -58,7 +58,7 @@ fn main() {
         .map(|c| {
             json!({
                 "template": c.template_string(),
-                "count": c.count,
+                "lines": c.lines,
                 "first_line": c.first_line,
             })
         })
@@ -96,7 +96,8 @@ fn line_patterns(text: &str, clusters: &[Cluster]) -> Vec<Option<usize>> {
         assert_eq!(tagged.template, original.template);
         assert_eq!(tagged.count, original.count);
         assert_eq!(tagged.count, tagged.examples.len() as u64);
-        for example in &tagged.examples {
+        // An example is a line, or all lines of a stack trace.
+        for example in tagged.examples.iter().flat_map(|e| e.split('\n')) {
             let (_, number) = example.rsplit_once('\r').expect("a tagged line");
             let line = number
                 .bytes()

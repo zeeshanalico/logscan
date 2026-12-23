@@ -1,0 +1,25 @@
+source,message
+nginx,SSL_do_handshake() failed (SSL: error:0A000086:SSL routines::certificate verify failed) while SSL handshaking to upstream
+PostgreSQL,ERROR: canceling statement due to lock timeout
+Java,"java.lang.NullPointerException: Cannot invoke ""String.length()"" because ""name"" is null"
+Go,fatal error: all goroutines are asleep - deadlock!
+systemd,Failed to start PostgreSQL RDBMS.
+Docker,"Error response from daemon: pull access denied for shop/api, repository does not exist or may require 'docker login'"
+Kubernetes,Liveness probe failed: HTTP probe failed with statuscode: 503
+Elasticsearch,"CircuitBreakingException: [parent] Data too large, data for [<http_request>] would be [1031200000/983.4mb], which is larger than the limit of [1020054732/972.7mb]"
+OpenSSH,Permission denied (publickey).
+Linux kernel,ata1.00: exception Emask 0x0 SAct 0x0 SErr 0x0 action 0x6 frozen
+Shell,Aborted (core dumped)
+Node.js,Unhandled promise rejection: TimeoutError: Navigation timeout of 30000 ms exceeded
+Linux ext4,EXT4-fs (sda1): Remounting filesystem read-only
+Linux kernel,"nf_conntrack: table full, dropping packet"
+Linux kernel,TCP: request_sock_TCP: Possible SYN flooding on port 443. Sending cookies.
+Linux kernel,INFO: task java:4321 blocked for more than 120 seconds.
+Linux kernel,"CPU3: Core temperature above threshold, cpu clock throttled (total events = 42)"
+MySQL,Too many connections
+PostgreSQL,could not serialize access due to concurrent update
+C library,double free or corruption (!prev)
+C library,Name or service not known
+HAProxy,"Server app/web1 is DOWN, reason: Layer4 connection problem, info: ""No route to host"", check duration: 0ms."
+Kubernetes,0/3 nodes are available: 3 Insufficient memory.
+Kafka,Offset commit cannot be completed since the consumer is not part of an active group

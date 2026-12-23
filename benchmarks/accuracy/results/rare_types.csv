@@ -1,15 +1,15 @@
-log,line,error_word,2000,500,8000
+log,line,error_word,3400,800,12800
 Android,1,False,shown,shown,shown
 Android,31,False,shown,left out,shown
 Android,32,False,shown,left out,shown
-Android,33,False,left out,left out,mixed
-Android,34,False,left out,left out,mixed
+Android,33,False,shown,left out,shown
+Android,34,False,shown,left out,shown
 Android,90,False,shown,left out,shown
 Android,91,True,shown,shown,shown
-Android,104,False,mixed,left out,mixed
-Android,123,False,mixed,left out,mixed
+Android,104,False,shown,left out,shown
+Android,123,False,shown,left out,shown
 Android,160,False,left out,left out,mixed
-Android,161,False,mixed,left out,mixed
+Android,161,False,shown,left out,shown
 Android,199,False,shown,left out,shown
 Android,202,False,left out,left out,mixed
 Android,205,False,left out,left out,mixed
@@ -23,51 +23,51 @@ Android,363,False,shown,left out,shown
 Android,389,False,mixed,left out,mixed
 Android,391,False,mixed,left out,mixed
 Android,421,False,mixed,left out,mixed
-Android,422,False,mixed,left out,mixed
+Android,422,False,shown,left out,shown
 Android,423,False,shown,left out,shown
 Android,783,False,shown,left out,shown
-Android,916,False,left out,left out,shown
+Android,916,False,shown,left out,shown
 Android,1001,False,mixed,left out,mixed
-Android,1002,False,left out,left out,shown
-Android,1003,False,left out,left out,shown
-Android,1004,False,left out,left out,shown
-Android,1009,False,left out,left out,mixed
+Android,1002,False,shown,left out,shown
+Android,1003,False,shown,left out,shown
+Android,1004,False,shown,left out,shown
+Android,1009,False,left out,left out,shown
 Android,1011,False,left out,left out,shown
 Android,1025,False,left out,left out,shown
-Android,1026,False,left out,left out,mixed
+Android,1026,False,left out,left out,shown
 Android,1229,False,left out,left out,shown
 Android,1540,False,left out,left out,shown
 Android,1704,False,mixed,left out,mixed
-Android,1720,False,left out,left out,shown
-Android,1727,False,mixed,left out,mixed
+Android,1720,False,shown,left out,shown
+Android,1727,False,left out,left out,shown
 Android,1776,False,left out,left out,shown
 Android,1778,False,left out,left out,shown
 Android,1779,False,left out,left out,shown
 Android,1780,False,left out,left out,shown
 Android,1781,False,left out,left out,shown
-Android,1782,False,left out,left out,mixed
-Android,1783,False,left out,left out,mixed
+Android,1782,False,left out,left out,shown
+Android,1783,False,left out,left out,shown
 Android,1784,False,left out,left out,shown
 Android,1786,False,left out,left out,shown
-Android,1787,False,left out,left out,mixed
+Android,1787,False,left out,left out,shown
 Android,1873,False,left out,left out,shown
 Android,1938,False,left out,left out,shown
 Android,1952,False,left out,left out,shown
-Android,1959,False,left out,left out,mixed
+Android,1959,False,left out,left out,shown
 BGL,69,False,left out,left out,shown
 BGL,165,False,left out,left out,shown
-BGL,248,False,mixed,left out,mixed
-BGL,265,False,mixed,mixed,mixed
-BGL,274,False,left out,left out,mixed
-BGL,280,False,left out,left out,mixed
-BGL,283,False,mixed,mixed,mixed
-BGL,289,False,mixed,mixed,mixed
-BGL,290,True,mixed,left out,mixed
-BGL,294,False,mixed,mixed,mixed
-BGL,295,False,mixed,left out,mixed
-BGL,296,True,mixed,mixed,mixed
-BGL,301,False,mixed,mixed,mixed
-BGL,363,True,shown,shown,shown
+BGL,248,False,shown,shown,shown
+BGL,265,False,shown,shown,shown
+BGL,274,False,shown,shown,shown
+BGL,280,False,shown,shown,shown
+BGL,283,False,left out,left out,mixed
+BGL,289,False,shown,left out,shown
+BGL,290,True,shown,left out,shown
+BGL,294,False,shown,left out,shown
+BGL,295,False,shown,left out,shown
+BGL,296,True,shown,shown,shown
+BGL,301,False,shown,left out,shown
+BGL,363,True,shown,left out,shown
 BGL,497,True,mixed,left out,mixed
 BGL,622,False,left out,left out,shown
 BGL,623,True,mixed,left out,mixed
@@ -86,95 +86,95 @@ BGL,1469,True,left out,left out,mixed
 BGL,1511,False,left out,left out,shown
 BGL,1518,True,left out,left out,mixed
 BGL,1735,True,shown,left out,shown
-BGL,1787,False,mixed,mixed,mixed
-BGL,1796,False,mixed,left out,mixed
+BGL,1787,False,shown,left out,shown
+BGL,1796,False,shown,left out,shown
 BGL,1934,False,left out,left out,shown
-BGL,1946,False,mixed,mixed,mixed
-BGL,1948,False,mixed,left out,mixed
+BGL,1946,False,shown,left out,shown
+BGL,1948,False,shown,left out,shown
 BGL,1950,True,left out,left out,mixed
 BGL,1951,False,shown,left out,shown
-BGL,1973,True,left out,left out,shown
+BGL,1973,True,shown,left out,shown
 BGL,1985,True,left out,left out,shown
 BGL,1989,True,mixed,left out,mixed
-BGL,1990,False,mixed,left out,mixed
-BGL,1991,False,mixed,left out,mixed
+BGL,1990,False,left out,left out,shown
+BGL,1991,False,left out,left out,shown
 HDFS,912,False,shown,shown,shown
 HDFS,1765,False,shown,shown,shown
 HPC,15,False,mixed,mixed,mixed
 HPC,214,True,shown,shown,shown
-HPC,305,True,mixed,left out,mixed
+HPC,305,True,shown,shown,shown
 HPC,306,False,shown,left out,shown
-HPC,541,False,shown,shown,shown
+HPC,541,False,shown,left out,shown
 HPC,628,False,mixed,mixed,mixed
 HPC,656,False,mixed,mixed,mixed
 HPC,1459,True,shown,shown,shown
 HPC,1542,True,shown,shown,shown
-HPC,1841,True,shown,left out,shown
+HPC,1841,True,shown,shown,shown
 Hadoop,1,False,shown,left out,shown
-Hadoop,2,False,left out,left out,mixed
+Hadoop,2,False,shown,left out,shown
 Hadoop,3,False,shown,left out,shown
-Hadoop,4,False,left out,left out,mixed
+Hadoop,4,False,shown,left out,shown
 Hadoop,5,False,shown,left out,shown
-Hadoop,6,False,left out,left out,mixed
+Hadoop,6,False,left out,left out,shown
 Hadoop,18,False,left out,left out,shown
-Hadoop,20,False,mixed,left out,mixed
+Hadoop,20,False,left out,left out,shown
 Hadoop,21,False,left out,left out,shown
-Hadoop,22,False,mixed,left out,mixed
+Hadoop,22,False,left out,left out,shown
 Hadoop,23,False,left out,left out,shown
 Hadoop,24,False,left out,left out,shown
 Hadoop,25,False,left out,left out,shown
 Hadoop,26,False,left out,left out,shown
-Hadoop,27,False,left out,left out,shown
+Hadoop,27,False,left out,left out,mixed
 Hadoop,28,False,left out,left out,shown
 Hadoop,31,False,left out,left out,shown
-Hadoop,32,False,mixed,left out,mixed
+Hadoop,32,False,left out,left out,shown
 Hadoop,35,False,left out,left out,shown
 Hadoop,36,False,left out,left out,shown
 Hadoop,37,False,left out,left out,shown
 Hadoop,38,False,left out,left out,mixed
 Hadoop,39,False,left out,left out,mixed
 Hadoop,42,False,left out,left out,shown
-Hadoop,43,False,left out,mixed,mixed
-Hadoop,44,False,mixed,left out,mixed
+Hadoop,43,False,shown,left out,shown
+Hadoop,44,False,left out,left out,shown
 Hadoop,45,False,left out,left out,shown
 Hadoop,46,False,left out,left out,shown
-Hadoop,47,False,mixed,left out,mixed
-Hadoop,49,False,left out,left out,mixed
-Hadoop,50,False,left out,mixed,mixed
-Hadoop,51,True,left out,left out,mixed
-Hadoop,52,False,left out,left out,mixed
+Hadoop,47,False,left out,left out,shown
+Hadoop,49,False,left out,left out,shown
+Hadoop,50,False,left out,left out,shown
+Hadoop,51,True,shown,shown,shown
+Hadoop,52,False,left out,left out,shown
 Hadoop,56,False,left out,left out,shown
-Hadoop,57,False,left out,left out,mixed
+Hadoop,57,False,left out,left out,shown
 Hadoop,58,False,left out,left out,shown
 Hadoop,59,False,left out,left out,shown
-Hadoop,60,False,left out,left out,mixed
+Hadoop,60,False,left out,left out,shown
 Hadoop,61,False,left out,left out,mixed
-Hadoop,62,False,left out,left out,mixed
+Hadoop,62,False,left out,left out,shown
 Hadoop,63,False,left out,left out,mixed
-Hadoop,106,False,left out,left out,mixed
+Hadoop,106,False,left out,left out,shown
 Hadoop,107,False,left out,left out,shown
-Hadoop,108,False,left out,left out,mixed
+Hadoop,108,False,left out,left out,shown
 Hadoop,122,False,left out,left out,mixed
 Hadoop,123,False,left out,left out,mixed
 Hadoop,124,False,left out,left out,shown
-Hadoop,125,False,left out,left out,mixed
-Hadoop,126,False,left out,left out,mixed
+Hadoop,125,False,left out,left out,shown
+Hadoop,126,False,left out,left out,shown
 Hadoop,659,False,left out,left out,shown
 Hadoop,668,False,shown,shown,shown
 Hadoop,798,False,left out,left out,shown
 Hadoop,799,False,mixed,left out,mixed
 Hadoop,805,False,mixed,left out,mixed
-Hadoop,806,False,left out,left out,mixed
+Hadoop,806,False,left out,left out,shown
 Hadoop,807,False,mixed,left out,mixed
 Hadoop,808,False,left out,left out,shown
 Hadoop,811,False,left out,left out,shown
 Hadoop,812,False,left out,left out,shown
 Hadoop,817,False,left out,left out,shown
 Hadoop,818,False,left out,left out,shown
-Hadoop,819,False,mixed,left out,mixed
-Hadoop,828,False,left out,left out,mixed
+Hadoop,819,False,left out,left out,shown
+Hadoop,828,False,left out,left out,shown
 Hadoop,908,True,shown,shown,shown
-Hadoop,909,True,shown,left out,shown
+Hadoop,909,True,shown,shown,shown
 Hadoop,910,True,shown,left out,shown
 Hadoop,912,True,shown,left out,shown
 Hadoop,1039,True,shown,left out,shown
@@ -198,21 +198,21 @@ HealthApp,1779,False,shown,left out,shown
 HealthApp,1780,False,shown,left out,shown
 HealthApp,1781,False,shown,left out,shown
 HealthApp,1782,False,shown,left out,shown
-HealthApp,1784,False,left out,left out,shown
-HealthApp,1785,False,left out,left out,shown
-HealthApp,1787,False,left out,left out,shown
-HealthApp,1789,False,left out,left out,shown
-HealthApp,1790,False,left out,left out,shown
-HealthApp,1794,False,left out,left out,shown
-HealthApp,1795,False,left out,left out,shown
-HealthApp,1801,False,left out,left out,shown
-HealthApp,1802,False,left out,left out,shown
-HealthApp,1803,False,left out,left out,shown
-HealthApp,1804,False,left out,left out,shown
+HealthApp,1784,False,shown,left out,shown
+HealthApp,1785,False,shown,shown,shown
+HealthApp,1787,False,shown,left out,shown
+HealthApp,1789,False,shown,left out,shown
+HealthApp,1790,False,shown,left out,shown
+HealthApp,1794,False,shown,left out,shown
+HealthApp,1795,False,shown,left out,shown
+HealthApp,1801,False,shown,left out,shown
+HealthApp,1802,False,shown,left out,shown
+HealthApp,1803,False,shown,left out,shown
+HealthApp,1804,False,shown,left out,shown
 HealthApp,1975,False,left out,left out,shown
 Linux,136,False,shown,left out,shown
-Linux,167,False,mixed,left out,mixed
-Linux,896,False,shown,shown,shown
+Linux,167,False,shown,left out,shown
+Linux,896,False,shown,left out,shown
 Linux,897,False,shown,left out,shown
 Linux,898,False,shown,left out,shown
 Linux,899,False,shown,left out,shown
@@ -226,59 +226,59 @@ Linux,1918,False,mixed,left out,mixed
 Linux,1919,False,mixed,left out,mixed
 Linux,1920,False,mixed,left out,mixed
 Linux,1921,False,shown,left out,shown
-Linux,1922,False,mixed,left out,mixed
+Linux,1922,False,mixed,mixed,mixed
 Linux,1923,False,mixed,left out,mixed
 Linux,1924,False,mixed,left out,mixed
 Linux,1925,False,shown,left out,shown
 Linux,1926,False,mixed,left out,mixed
 Linux,1927,False,mixed,left out,mixed
-Linux,1928,False,left out,left out,shown
-Linux,1929,False,left out,left out,shown
+Linux,1928,False,shown,left out,shown
+Linux,1929,False,shown,left out,shown
 Linux,1930,False,mixed,left out,mixed
-Linux,1931,False,left out,left out,shown
-Linux,1932,False,mixed,left out,mixed
+Linux,1931,False,shown,left out,shown
+Linux,1932,False,mixed,mixed,mixed
 Linux,1933,False,shown,left out,shown
-Linux,1934,False,mixed,left out,mixed
-Linux,1935,False,left out,left out,shown
+Linux,1934,False,mixed,mixed,mixed
+Linux,1935,False,shown,left out,shown
 Linux,1936,False,mixed,left out,mixed
-Linux,1937,False,left out,left out,shown
-Linux,1938,False,left out,left out,shown
-Linux,1939,False,mixed,left out,mixed
-Linux,1940,False,left out,left out,shown
-Linux,1941,False,left out,left out,shown
-Linux,1942,False,left out,left out,shown
-Linux,1943,False,mixed,left out,mixed
-Linux,1944,False,left out,left out,shown
-Linux,1945,False,left out,left out,shown
-Linux,1946,False,mixed,left out,mixed
+Linux,1937,False,shown,left out,shown
+Linux,1938,False,shown,left out,shown
+Linux,1939,False,mixed,mixed,mixed
+Linux,1940,False,shown,left out,shown
+Linux,1941,False,shown,left out,shown
+Linux,1942,False,shown,left out,shown
+Linux,1943,False,mixed,mixed,mixed
+Linux,1944,False,shown,left out,shown
+Linux,1945,False,shown,left out,shown
+Linux,1946,False,mixed,mixed,mixed
 Linux,1947,True,shown,shown,shown
 Linux,1948,True,shown,shown,shown
-Linux,1949,False,mixed,left out,mixed
+Linux,1949,False,mixed,mixed,mixed
 Linux,1950,False,mixed,left out,mixed
-Linux,1951,False,left out,left out,shown
-Linux,1952,False,left out,left out,shown
+Linux,1951,False,shown,left out,shown
+Linux,1952,False,shown,left out,shown
 Linux,1953,False,mixed,left out,mixed
 Linux,1954,False,mixed,left out,mixed
-Linux,1955,False,left out,left out,shown
-Linux,1956,False,left out,left out,shown
-Linux,1957,False,mixed,left out,mixed
-Linux,1958,False,left out,left out,shown
-Linux,1959,False,left out,left out,shown
-Linux,1960,False,left out,left out,shown
-Linux,1961,True,shown,left out,shown
-Linux,1962,False,left out,left out,shown
-Linux,1963,False,left out,left out,shown
-Linux,1964,False,mixed,left out,mixed
-Linux,1965,False,mixed,left out,mixed
+Linux,1955,False,shown,left out,shown
+Linux,1956,False,shown,left out,shown
+Linux,1957,False,mixed,mixed,mixed
+Linux,1958,False,shown,left out,shown
+Linux,1959,False,shown,left out,shown
+Linux,1960,False,shown,left out,shown
+Linux,1961,True,shown,shown,shown
+Linux,1962,False,shown,left out,shown
+Linux,1963,False,shown,left out,shown
+Linux,1964,False,mixed,mixed,mixed
+Linux,1965,False,mixed,mixed,mixed
 Linux,1966,False,left out,left out,shown
-Linux,1967,False,mixed,left out,mixed
+Linux,1967,False,mixed,mixed,mixed
 Linux,1968,False,mixed,left out,mixed
 Linux,1969,False,left out,left out,shown
 Linux,1970,False,mixed,left out,mixed
 Linux,1971,False,left out,left out,shown
 Linux,1972,False,left out,left out,shown
-Linux,1973,False,mixed,left out,mixed
-Linux,1974,False,mixed,left out,mixed
+Linux,1973,False,mixed,mixed,mixed
+Linux,1974,False,mixed,mixed,mixed
 Linux,1975,False,left out,left out,shown
 Linux,1976,False,left out,left out,shown
 Linux,1977,False,left out,left out,shown
@@ -286,7 +286,7 @@ Linux,1978,False,left out,left out,shown
 Linux,1979,False,left out,left out,shown
 Linux,1980,False,left out,left out,shown
 Linux,1981,False,left out,left out,shown
-Linux,1982,False,mixed,left out,mixed
+Linux,1982,False,mixed,mixed,mixed
 Linux,1983,False,left out,left out,shown
 Linux,1984,False,left out,left out,shown
 Linux,1985,False,left out,left out,shown
@@ -294,77 +294,77 @@ Linux,1986,False,left out,left out,shown
 Linux,1987,False,left out,left out,shown
 Linux,1988,False,left out,left out,shown
 Linux,1989,False,left out,left out,shown
-Linux,1990,False,mixed,left out,mixed
+Linux,1990,False,mixed,mixed,mixed
 Linux,1991,False,left out,left out,shown
 Linux,1992,False,left out,left out,shown
 Linux,1993,False,mixed,left out,mixed
 Linux,1994,False,left out,left out,shown
 Linux,1995,False,mixed,left out,mixed
 Linux,1996,False,left out,left out,shown
-Linux,1997,False,mixed,left out,mixed
+Linux,1997,False,mixed,mixed,mixed
 Linux,1998,False,left out,left out,shown
-Linux,1999,False,mixed,left out,mixed
+Linux,1999,False,mixed,mixed,mixed
 Linux,2000,False,left out,left out,shown
-Mac,32,False,left out,left out,left out
-Mac,92,False,left out,left out,left out
-Mac,112,False,left out,left out,left out
-Mac,174,False,left out,left out,left out
+Mac,32,False,left out,left out,shown
+Mac,92,False,left out,left out,shown
+Mac,112,False,left out,left out,mixed
+Mac,174,False,left out,left out,shown
 Mac,175,False,left out,left out,shown
-Mac,179,False,left out,left out,left out
-Mac,180,False,left out,left out,left out
-Mac,183,True,shown,left out,shown
-Mac,192,False,left out,left out,left out
-Mac,223,False,left out,left out,left out
-Mac,227,True,shown,left out,shown
-Mac,255,False,left out,left out,left out
-Mac,269,True,shown,left out,shown
-Mac,284,False,left out,left out,left out
-Mac,285,True,left out,left out,left out
-Mac,376,False,left out,left out,left out
-Mac,459,False,left out,left out,left out
-Mac,461,True,left out,left out,shown
-Mac,462,True,left out,left out,shown
-Mac,496,False,left out,left out,left out
-Mac,498,False,left out,left out,left out
-Mac,499,False,left out,left out,left out
+Mac,179,False,left out,left out,shown
+Mac,180,False,left out,left out,shown
+Mac,183,True,shown,shown,shown
+Mac,192,False,left out,left out,shown
+Mac,223,False,left out,left out,shown
+Mac,227,True,shown,shown,shown
+Mac,255,False,left out,left out,mixed
+Mac,269,True,shown,shown,shown
+Mac,284,False,left out,left out,shown
+Mac,285,True,left out,left out,mixed
+Mac,376,False,left out,left out,shown
+Mac,459,False,left out,left out,shown
+Mac,461,True,shown,left out,shown
+Mac,462,True,shown,left out,shown
+Mac,496,False,left out,left out,shown
+Mac,498,False,left out,left out,shown
+Mac,499,False,left out,left out,shown
 Mac,512,False,left out,left out,mixed
-Mac,538,False,left out,left out,left out
-Mac,592,True,left out,left out,shown
-Mac,607,True,left out,left out,shown
-Mac,630,False,left out,left out,left out
-Mac,631,False,left out,left out,left out
-Mac,640,False,left out,left out,left out
-Mac,644,False,left out,left out,left out
-Mac,649,False,left out,left out,left out
-Mac,652,False,left out,left out,left out
-Mac,660,False,left out,left out,left out
-Mac,675,False,mixed,left out,mixed
-Mac,680,True,left out,left out,shown
-Mac,683,False,left out,left out,left out
+Mac,538,False,left out,left out,mixed
+Mac,592,True,left out,left out,mixed
+Mac,607,True,shown,left out,shown
+Mac,630,False,left out,left out,shown
+Mac,631,False,left out,left out,shown
+Mac,640,False,left out,left out,shown
+Mac,644,False,left out,left out,shown
+Mac,649,False,left out,left out,shown
+Mac,652,False,left out,left out,shown
+Mac,660,False,left out,left out,shown
+Mac,675,False,left out,left out,shown
+Mac,680,True,shown,left out,shown
+Mac,683,False,left out,left out,shown
 Mac,714,True,left out,left out,mixed
-Mac,722,False,left out,left out,left out
-Mac,817,False,left out,left out,left out
-Mac,856,True,left out,left out,shown
+Mac,722,False,left out,left out,shown
+Mac,817,False,left out,left out,shown
+Mac,856,True,shown,left out,shown
 Mac,857,False,left out,left out,left out
 Mac,868,False,left out,left out,left out
-Mac,924,False,left out,left out,left out
-Mac,951,False,left out,left out,left out
-Mac,970,False,left out,left out,left out
+Mac,924,False,left out,left out,shown
+Mac,951,False,left out,left out,shown
+Mac,970,False,left out,left out,shown
 Mac,1049,False,left out,left out,mixed
-Mac,1128,False,left out,left out,left out
-Mac,1133,False,left out,left out,left out
-Mac,1134,False,left out,left out,left out
-Mac,1135,False,left out,left out,left out
-Mac,1140,False,left out,left out,left out
+Mac,1128,False,left out,left out,shown
+Mac,1133,False,left out,left out,shown
+Mac,1134,False,left out,left out,shown
+Mac,1135,False,left out,left out,shown
+Mac,1140,False,left out,left out,mixed
 Mac,1151,False,left out,left out,left out
 Mac,1152,False,left out,left out,left out
-Mac,1153,False,left out,left out,left out
-Mac,1154,True,left out,left out,shown
-Mac,1161,True,left out,left out,shown
+Mac,1153,False,left out,left out,shown
+Mac,1154,True,shown,left out,shown
+Mac,1161,True,shown,left out,shown
 Mac,1180,False,left out,left out,mixed
-Mac,1186,False,left out,left out,left out
-Mac,1188,False,left out,left out,left out
-Mac,1199,False,left out,left out,left out
+Mac,1186,False,left out,left out,shown
+Mac,1188,False,left out,left out,shown
+Mac,1199,False,left out,left out,shown
 Mac,1200,False,left out,left out,left out
 Mac,1205,False,left out,left out,left out
 Mac,1211,False,left out,left out,left out
@@ -373,11 +373,11 @@ Mac,1254,False,left out,left out,left out
 Mac,1258,False,left out,left out,left out
 Mac,1259,False,left out,left out,left out
 Mac,1260,False,left out,left out,left out
-Mac,1271,True,left out,left out,mixed
-Mac,1274,False,mixed,left out,mixed
+Mac,1271,True,mixed,left out,mixed
+Mac,1274,False,left out,left out,left out
 Mac,1277,False,left out,left out,left out
 Mac,1290,False,left out,left out,left out
-Mac,1311,True,left out,left out,left out
+Mac,1311,True,shown,left out,shown
 Mac,1328,False,left out,left out,left out
 Mac,1329,False,left out,left out,left out
 Mac,1344,False,left out,left out,left out
@@ -390,9 +390,9 @@ Mac,1379,False,left out,left out,left out
 Mac,1383,False,left out,left out,left out
 Mac,1384,False,left out,left out,left out
 Mac,1388,False,left out,left out,left out
-Mac,1391,False,mixed,left out,mixed
-Mac,1393,True,left out,left out,shown
-Mac,1399,True,left out,left out,shown
+Mac,1391,False,left out,left out,mixed
+Mac,1393,True,shown,left out,shown
+Mac,1399,True,shown,left out,shown
 Mac,1402,False,left out,left out,left out
 Mac,1405,False,left out,left out,mixed
 Mac,1406,False,left out,left out,left out
@@ -406,42 +406,42 @@ Mac,1526,False,left out,left out,left out
 Mac,1532,False,left out,left out,left out
 Mac,1539,False,left out,left out,left out
 Mac,1561,False,left out,left out,mixed
-Mac,1579,True,left out,left out,left out
+Mac,1579,True,shown,left out,shown
 Mac,1580,False,left out,left out,left out
-Mac,1582,True,left out,left out,left out
+Mac,1582,True,left out,left out,shown
 Mac,1588,False,mixed,left out,mixed
 Mac,1591,False,left out,left out,left out
 Mac,1592,False,left out,left out,left out
-Mac,1593,True,left out,left out,left out
+Mac,1593,True,left out,left out,shown
 Mac,1596,False,left out,left out,left out
 Mac,1604,False,left out,left out,left out
 Mac,1701,False,left out,left out,left out
 Mac,1702,False,left out,left out,left out
 Mac,1704,False,left out,left out,left out
-Mac,1708,True,left out,left out,left out
-Mac,1833,True,left out,left out,left out
+Mac,1708,True,left out,left out,mixed
+Mac,1833,True,left out,left out,shown
 Mac,1835,False,left out,left out,left out
 Mac,1865,False,left out,left out,left out
-Mac,1874,True,left out,left out,left out
-Mac,1875,True,left out,left out,left out
-Mac,1876,True,left out,left out,left out
+Mac,1874,True,left out,left out,shown
+Mac,1875,True,left out,left out,shown
+Mac,1876,True,left out,left out,shown
 Mac,1885,True,left out,left out,mixed
 Mac,1886,False,left out,left out,left out
-Mac,1887,True,left out,left out,left out
+Mac,1887,True,left out,left out,shown
 Mac,1888,False,left out,left out,left out
-Mac,1892,True,left out,left out,left out
-Mac,1899,True,left out,left out,left out
+Mac,1892,True,left out,left out,shown
+Mac,1899,True,left out,left out,shown
 Mac,1933,False,left out,left out,left out
 Mac,1945,False,left out,left out,left out
-Mac,1946,False,left out,left out,left out
+Mac,1946,False,left out,left out,mixed
 Mac,1973,False,left out,left out,left out
-Mac,1981,True,left out,left out,left out
+Mac,1981,True,left out,left out,shown
 Mac,1984,False,left out,left out,left out
 Mac,1986,False,left out,left out,left out
 Mac,1989,False,left out,left out,left out
 Mac,1991,False,left out,left out,left out
-OpenSSH,956,False,shown,shown,shown
-OpenSSH,957,False,shown,shown,shown
+OpenSSH,956,False,shown,left out,shown
+OpenSSH,957,False,shown,left out,shown
 OpenSSH,964,False,mixed,mixed,mixed
 OpenSSH,965,False,shown,left out,shown
 OpenSSH,1001,True,mixed,left out,mixed
@@ -453,7 +453,7 @@ Spark,8,False,shown,shown,shown
 Spark,9,False,shown,shown,shown
 Spark,10,False,shown,shown,shown
 Spark,11,False,mixed,left out,mixed
-Spark,12,False,shown,left out,shown
+Spark,12,False,shown,shown,shown
 Spark,13,False,shown,left out,shown
 Spark,14,False,shown,left out,shown
 Spark,15,False,shown,left out,shown
@@ -481,19 +481,19 @@ Thunderbird,1196,False,shown,left out,shown
 Thunderbird,1205,False,shown,left out,shown
 Thunderbird,1209,False,shown,left out,shown
 Thunderbird,1226,False,shown,left out,shown
-Thunderbird,1238,False,left out,left out,shown
-Thunderbird,1243,False,left out,left out,shown
-Thunderbird,1246,False,left out,left out,shown
-Thunderbird,1247,False,left out,left out,shown
-Thunderbird,1248,False,left out,left out,shown
-Thunderbird,1264,False,left out,left out,shown
-Thunderbird,1268,False,left out,left out,shown
-Thunderbird,1272,False,left out,left out,shown
-Thunderbird,1273,False,left out,left out,shown
-Thunderbird,1274,False,left out,left out,shown
-Thunderbird,1279,False,left out,left out,shown
-Thunderbird,1280,False,left out,left out,shown
-Thunderbird,1281,False,left out,left out,shown
+Thunderbird,1238,False,shown,left out,shown
+Thunderbird,1243,False,shown,left out,shown
+Thunderbird,1246,False,shown,left out,shown
+Thunderbird,1247,False,shown,left out,shown
+Thunderbird,1248,False,shown,left out,shown
+Thunderbird,1264,False,shown,left out,shown
+Thunderbird,1268,False,shown,left out,shown
+Thunderbird,1272,False,shown,left out,shown
+Thunderbird,1273,False,shown,left out,shown
+Thunderbird,1274,False,shown,left out,shown
+Thunderbird,1279,False,shown,left out,shown
+Thunderbird,1280,False,shown,left out,shown
+Thunderbird,1281,False,shown,left out,shown
 Thunderbird,1282,False,left out,left out,shown
 Thunderbird,1283,False,left out,left out,shown
 Thunderbird,1284,False,left out,left out,shown
@@ -550,9 +550,9 @@ Thunderbird,1357,False,left out,left out,mixed
 Thunderbird,1358,False,left out,left out,mixed
 Thunderbird,1359,False,left out,left out,mixed
 Thunderbird,1360,True,shown,shown,shown
-Thunderbird,1383,False,left out,left out,mixed
-Thunderbird,1384,True,left out,left out,mixed
-Thunderbird,1454,True,shown,left out,shown
+Thunderbird,1383,False,left out,left out,shown
+Thunderbird,1384,True,shown,shown,shown
+Thunderbird,1454,True,shown,shown,shown
 Thunderbird,1455,False,left out,left out,shown
 Thunderbird,1465,False,left out,left out,shown
 Thunderbird,1466,True,shown,left out,shown
@@ -560,11 +560,11 @@ Thunderbird,1470,False,left out,left out,shown
 Thunderbird,1471,False,left out,left out,shown
 Thunderbird,1485,False,left out,left out,shown
 Thunderbird,1503,False,left out,left out,shown
-Thunderbird,1520,False,left out,left out,left out
-Thunderbird,1953,False,left out,left out,left out
+Thunderbird,1520,False,left out,left out,shown
+Thunderbird,1953,False,left out,left out,shown
 Windows,937,False,shown,shown,shown
 Windows,938,False,shown,shown,shown
-Windows,939,False,shown,shown,shown
+Windows,939,False,shown,left out,shown
 Windows,940,False,shown,shown,shown
 Windows,941,False,shown,left out,shown
 Windows,942,False,shown,left out,shown
@@ -574,9 +574,9 @@ Windows,948,False,shown,left out,shown
 Windows,949,False,shown,left out,shown
 Windows,950,False,shown,left out,shown
 Windows,951,False,shown,left out,shown
-Windows,952,False,mixed,left out,mixed
-Windows,953,False,mixed,left out,mixed
-Windows,954,False,mixed,left out,mixed
+Windows,952,False,shown,left out,shown
+Windows,953,False,shown,left out,shown
+Windows,954,False,shown,left out,shown
 Windows,985,False,shown,left out,shown
 Windows,986,False,shown,left out,shown
 Windows,987,False,mixed,left out,mixed
@@ -586,18 +586,18 @@ Zookeeper,506,True,shown,shown,shown
 Zookeeper,581,False,shown,left out,shown
 Zookeeper,582,False,shown,left out,shown
 Zookeeper,586,False,shown,left out,shown
-Zookeeper,598,False,left out,left out,mixed
-Zookeeper,608,False,mixed,left out,mixed
-Zookeeper,626,False,left out,left out,mixed
-Zookeeper,638,False,mixed,left out,mixed
+Zookeeper,598,False,mixed,left out,mixed
+Zookeeper,608,False,shown,left out,shown
+Zookeeper,626,False,mixed,left out,mixed
+Zookeeper,638,False,shown,left out,shown
 Zookeeper,1258,True,shown,shown,shown
-Zookeeper,1349,False,mixed,left out,mixed
+Zookeeper,1349,False,shown,left out,shown
 Zookeeper,1380,False,shown,left out,shown
-Zookeeper,1408,True,mixed,left out,mixed
-Zookeeper,1419,False,left out,left out,shown
-Zookeeper,1420,False,left out,left out,mixed
-Zookeeper,1428,False,left out,left out,shown
-Zookeeper,1433,False,shown,shown,shown
-Zookeeper,1455,False,mixed,left out,mixed
-Zookeeper,1456,False,left out,left out,shown
-Zookeeper,1959,False,left out,left out,mixed
+Zookeeper,1408,True,shown,shown,shown
+Zookeeper,1419,False,shown,left out,shown
+Zookeeper,1420,False,mixed,left out,mixed
+Zookeeper,1428,False,shown,left out,shown
+Zookeeper,1433,False,shown,left out,shown
+Zookeeper,1455,False,shown,left out,shown
+Zookeeper,1456,False,shown,left out,shown
+Zookeeper,1959,False,mixed,left out,mixed
