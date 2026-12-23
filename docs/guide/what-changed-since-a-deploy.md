@@ -82,6 +82,7 @@ The timestamp must be near the start of the line, or in a time field of a [JSON 
 | Android, klog | `12-04 14:02:11.123`, `I1204 14:02:11.123` |
 | Spark | `26/12/04 14:02:11` |
 | With AM or PM | `2026-12-04 2:02:11 PM` |
+| Java's own logging | `Dec 04, 2026 2:02:11 PM` |
 | Time only | `14:02:11.123` |
 | Seconds or milliseconds since 1970 | `1796392931` |
 
