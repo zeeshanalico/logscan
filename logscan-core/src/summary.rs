@@ -239,6 +239,24 @@ pub fn render_text(s: &Summary) -> String {
     out
 }
 
+/// Accept pattern ids the way `render_text` prints them: `[3FA2C91B]` -> `3fa2c91b`.
+pub fn normalize_id(id: &str) -> String {
+    id.trim_matches(|c: char| c == '[' || c == ']')
+        .to_ascii_lowercase()
+}
+
+/// Plain-text rendering of one pattern and its raw example lines.
+pub fn render_examples(c: &Cluster) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let _ = writeln!(out, "[{}] {}x  {}", c.id(), c.count, c.template_string());
+    let _ = writeln!(out, "first seen at line {}\n", c.first_line);
+    for ex in &c.examples {
+        let _ = writeln!(out, "  {ex}");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +318,22 @@ mod tests {
             assert_eq!(s.omitted_patterns, 1);
             assert!(s.estimated_tokens <= max_tokens);
         }
+    }
+
+    #[test]
+    fn ids_are_accepted_as_printed() {
+        assert_eq!(normalize_id("[3FA2C91B]"), "3fa2c91b");
+        assert_eq!(normalize_id("3fa2c91b"), "3fa2c91b");
+    }
+
+    #[test]
+    fn examples_are_rendered_raw() {
+        let clusters = parse("INFO job 1 done\nINFO job 2 done\n", &Config::default());
+        let id = clusters[0].id();
+        assert_eq!(
+            render_examples(&clusters[0]),
+            format!("[{id}] 2x  INFO job <NUM> done\nfirst seen at line 1\n\n  INFO job 1 done\n  INFO job 2 done\n")
+        );
     }
 
     #[test]
