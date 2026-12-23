@@ -194,7 +194,12 @@ impl LogscanServer {
             lines name a trace id or another id of the request, lines with that one are included. \
             Errors are marked, and a stack trace is one entry. To find an id, call `show` on an \
             error.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            title = "Follow one request",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn trace(&self, Parameters(args): Parameters<TraceArgs>) -> Result<String, String> {
         run_blocking(move || run_trace(&args)).await
