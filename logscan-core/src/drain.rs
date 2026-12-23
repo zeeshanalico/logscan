@@ -516,7 +516,7 @@ impl<'a> Entry<'a> {
             .tokens
             .extend(words.map(|w| Cow::Owned(mask_token(w).into_owned())));
         if entry.tokens.is_empty() {
-            entry.tokens.push("(stack trace without a message)".into());
+            entry.tokens.push(trace::NO_MESSAGE.into());
         }
         entry.severity.flagged |= trace.is_error;
         let is_blank = |i: &&usize| lines[**i].trim().is_empty();

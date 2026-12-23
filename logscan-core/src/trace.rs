@@ -34,6 +34,8 @@ const MAX_MESSAGE_LINES: usize = 20;
 pub(crate) const MAX_LOOK_BACK: usize = MAX_MESSAGE_LINES + 6;
 /// A longer trace is cut into several. Endless recursion can fill a stack with thousands of frames.
 const MAX_LINES: usize = 5_000;
+/// Stands for the message of a trace that has none.
+pub(crate) const NO_MESSAGE: &str = "(stack trace without a message)";
 /// Words kept of an error and of its cause.
 const MAX_WORDS: usize = 50;
 
@@ -66,9 +68,11 @@ impl Trace {
     /// The error in one line of text.
     pub fn headline(&self, lines: &[&str]) -> String {
         let head = self.head.map_or(self.prefix.as_str(), |i| lines[i]);
-        format!("{} {}", head.trim_end(), self.details)
-            .trim()
-            .to_string()
+        let headline = format!("{} {}", head.trim_end(), self.details);
+        match headline.trim() {
+            "" => NO_MESSAGE.to_string(),
+            headline => headline.to_string(),
+        }
     }
 }
 
