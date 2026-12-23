@@ -1,0 +1,19 @@
+# A separate workspace, so that the main one doesn't build this and `logscan-core` comes from
+# crates.io instead of this repository.
+[workspace]
+
+[package]
+name = "logscan-probe"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Shows which pattern each log line went to, for measuring logscan's accuracy"
+
+[dependencies]
+logscan-core = "=0.1.1"
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
