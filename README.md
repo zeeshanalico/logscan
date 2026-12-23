@@ -95,6 +95,9 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
 2. **Template mining** ([`drain.rs`](logscan-core/src/drain.rs)): an implementation of
    [Drain](https://jiemingzhu.github.io/pub/pjhe_icws2017.pdf). Lines are bucketed by token
    count and leading tokens, then join the most similar template; differing positions become `<*>`.
+   The header that most lines start with, such as `Dec 10 06:55:46 web sshd[24200]:`, is found
+   automatically ([`header.rs`](logscan-core/src/header.rs)) and ignored when comparing lines, so
+   it can't make unrelated messages look alike.
 3. **Parallelism**: Drain is sequential by nature. `parse_parallel` runs an independent Drain on
    each 50k-line chunk with **rayon**, then merges the chunk templates (with their counts) through
    one final Drain. A test checks that the parallel and sequential results match.
