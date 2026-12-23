@@ -110,11 +110,8 @@ impl Drain {
 
     /// Finish and return clusters, most frequent first.
     pub fn into_clusters(mut self) -> Vec<Cluster> {
-        self.clusters.sort_by(|a, b| {
-            b.count
-                .cmp(&a.count)
-                .then(a.first_line.cmp(&b.first_line))
-        });
+        self.clusters
+            .sort_by(|a, b| b.count.cmp(&a.count).then(a.first_line.cmp(&b.first_line)));
         self.clusters
     }
 
@@ -141,7 +138,7 @@ impl Drain {
                 continue; // hash collision between buckets
             }
             let sim = similarity(template, tokens);
-            if sim >= config.similarity && best.map_or(true, |(_, b)| sim > b) {
+            if sim >= config.similarity && best.is_none_or(|(_, b)| sim > b) {
                 best = Some((idx, sim));
             }
         }
@@ -262,7 +259,10 @@ mod tests {
         let clusters = parse(text, &Config::default());
         assert_eq!(clusters.len(), 1);
         assert_eq!(clusters[0].count, 3);
-        assert_eq!(clusters[0].template_string(), "INFO GET /users/<NUM> <NUM> <NUM>");
+        assert_eq!(
+            clusters[0].template_string(),
+            "INFO GET /users/<NUM> <NUM> <NUM>"
+        );
         assert_eq!(clusters[0].first_line, 1);
     }
 
@@ -271,12 +271,16 @@ mod tests {
         let text = "INFO auth user alice logged in\nINFO auth user bob logged in\n";
         let clusters = parse(text, &Config::default());
         assert_eq!(clusters.len(), 1);
-        assert_eq!(clusters[0].template_string(), "INFO auth user <*> logged in");
+        assert_eq!(
+            clusters[0].template_string(),
+            "INFO auth user <*> logged in"
+        );
     }
 
     #[test]
     fn different_messages_stay_separate() {
-        let text = "INFO cache hit key 1\nERROR db connection refused by host\nINFO cache hit key 2\n";
+        let text =
+            "INFO cache hit key 1\nERROR db connection refused by host\nINFO cache hit key 2\n";
         let clusters = parse(text, &Config::default());
         assert_eq!(clusters.len(), 2);
         assert_eq!(clusters[0].count, 2); // most frequent first
@@ -311,7 +315,10 @@ mod tests {
         assert_eq!(templates(&seq), templates(&par));
         let total: u64 = par.iter().map(|c| c.count).sum();
         assert_eq!(total, 1_001);
-        let panic = par.iter().find(|c| c.template_string().contains("panic")).unwrap();
+        let panic = par
+            .iter()
+            .find(|c| c.template_string().contains("panic"))
+            .unwrap();
         assert_eq!(panic.first_line, 1_001);
     }
 

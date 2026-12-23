@@ -125,7 +125,9 @@ fn main() -> Result<()> {
                 max_examples: count,
                 ..config_with(similarity)?
             };
-            let id = id.trim_matches(|c: char| c == '[' || c == ']').to_ascii_lowercase();
+            let id = id
+                .trim_matches(|c: char| c == '[' || c == ']')
+                .to_ascii_lowercase();
             let clusters = parse_parallel(&text, &config);
             let Some(c) = clusters.iter().find(|c| c.id() == id) else {
                 bail!("no pattern with id {id}; run `logscan summarize` to list ids");

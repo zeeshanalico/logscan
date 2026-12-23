@@ -51,7 +51,10 @@ pub fn write_sample(path: &Path, lines: usize, seed: u64) -> Result<()> {
         let ts = timestamp(i);
 
         if panic_at.contains(&i) {
-            writeln!(w, "{ts} FATAL worker panic: index out of range at src/handler.rs:88")?;
+            writeln!(
+                w,
+                "{ts} FATAL worker panic: index out of range at src/handler.rs:88"
+            )?;
             continue;
         }
         if i == auth_fail_at {

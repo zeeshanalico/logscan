@@ -60,15 +60,26 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
 
 ## Benchmarks
 
-```bash
-cargo bench -p logscan-core                                       # sequential vs parallel (criterion)
-logscan summarize app.log --stats --sequential                    # single-thread baseline
-logscan summarize app.log --stats                                 # all cores
-```
-
 | Input | Sequential | Parallel | Speedup |
 |---|---|---|---|
-| 1M lines (synthetic) | _TBD_ | _TBD_ | _TBD_ |
+| 1M lines, 64.7 MiB (synthetic) | 696 ms (93 MiB/s) | 237 ms (273 MiB/s) | 2.9x |
+
+Median of 40 runs per mode, alternating between the two. Individual runs ranged from 532 to 937 ms
+sequential and from 190 to 270 ms parallel. Times cover parsing only, not reading the file or
+printing the summary.
+
+**Machine:** cloud VM with 4 vCPUs (Intel Xeon @ 2.10GHz) and 15 GiB RAM, Ubuntu 24.04, Rust 1.97.0.
+
+**Commands:**
+
+```bash
+cargo build --release
+./target/release/logscan generate app.log --lines 1000000
+./target/release/logscan summarize app.log --stats --sequential   # one thread, repeated 40 times
+./target/release/logscan summarize app.log --stats                # all cores, repeated 40 times
+```
+
+There is also a criterion benchmark on a different 500k-line input: `cargo bench -p logscan-core`.
 
 ## Roadmap
 
@@ -77,7 +88,7 @@ logscan summarize app.log --stats                                 # all cores
 - [ ] Timestamp parsing and per-pattern rate over time
 - [ ] Memory-mapped input and streaming for multi-GB files
 - [ ] Auto-detect JSON logs and group by message field
-- [ ] GitHub Actions CI: fmt, clippy, test
+- [x] GitHub Actions CI: fmt, clippy, test
 
 ## Layout
 

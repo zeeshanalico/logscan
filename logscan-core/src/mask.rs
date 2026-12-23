@@ -90,9 +90,7 @@ fn is_number(s: &str) -> bool {
         .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
         .unwrap_or(s.len());
     let (num, unit) = s.split_at(num_end);
-    has_digit(num)
-        && unit.len() <= 3
-        && unit.chars().all(|c| c.is_ascii_alphabetic() || c == '%')
+    has_digit(num) && unit.len() <= 3 && unit.chars().all(|c| c.is_ascii_alphabetic() || c == '%')
 }
 
 /// Hex ids and UUIDs: at least 6 chars of hex digits (dashes allowed).
