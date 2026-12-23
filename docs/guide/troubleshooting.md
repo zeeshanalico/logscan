@@ -12,22 +12,27 @@ Cargo's folder isn't on your PATH. Open a new terminal first. If that doesn't he
 
 ## `cargo install` fails to compile
 
-Check `cargo --version`. `logscan-cli` 0.1.0 needs Rust 1.87 or newer, and `logscan-mcp` needs 1.88. An older version stops with an error such as ``use of unstable library feature `unsigned_is_multiple_of` ``. Run `rustup update`, then try again.
+Check `cargo --version`. logscan needs Rust 1.89 or newer. An older version stops with an error such as ``use of unstable library feature `unsigned_is_multiple_of` `` or `rustc 1.88.0 is not supported by the following package`. Run `rustup update`, then try again.
 
 ## `no pattern with id ...`
 
 ```console
-$ logscan show OpenSSH_2k.log b8ac4d22
-Error: no pattern with id b8ac4d22; run `logscan summarize` to list ids
+$ logscan show OpenSSH_2k.log 3c190f55
+Error: no pattern with id 3c190f55; run `logscan summarize` to list ids
 ```
 
 This id came from `summarize --similarity 0.7`, and `show` was run without it. Use the same `--similarity` in both commands.
 
-It also happens when the log has grown since the summary, because new lines can change a pattern and its id. Copy the log first and work on the copy.
+It also happens in two other cases:
+
+- **The log has grown since the summary.** New lines can change a pattern and its id. Copy the log first and work on the copy.
+- **The id came from an older version of logscan.** Run `summarize` again.
 
 ## Patterns are full of `<*>`
 
-Different messages were grouped together. Use `--similarity 0.7`, or remove the prefix that every line shares. [Find errors in a real log](find-errors-in-a-log.md) shows both.
+Different messages were grouped together. Check `logscan --version` first: 0.1.0 did this on logs where every line starts with a long prefix, such as syslog. Version 0.1.1 ignores the prefix, so [update](install.md#update-or-remove-it) if you have 0.1.0.
+
+If it still happens, use `--similarity 0.7`. [Find errors in a real log](find-errors-in-a-log.md#3-know-what-a-summary-can-hide) shows an example.
 
 ## A line I know is in the log is missing from the summary
 
@@ -42,7 +47,7 @@ A pattern counts as rare when it makes up less than 0.1% of the log. In a log of
 
 ## The same message appears several times
 
-Lines are grouped only if their first two words match and they have the same number of words. If lines start with a weekday, such as Apache's `[Sun Dec 04 ...]`, each day gets its own pattern. Cut the date off first. This is the Apache log from the [options page](options.md#choosing-a-similarity), which goes from 12 patterns to 6:
+logscan ignores the start of a line only if more than half of the lines share it. Lines that start with a different weekday, month or server name are still compared from their first word, so the same message can get one pattern for each. This happens with Apache's `[Sun Dec 04 ...]`. Cut the date off first. This is the Apache log from the [options page](options.md#choosing-a-similarity), which goes from 12 patterns to 6:
 
 ```console
 $ sed -E 's/^\[[^]]*\] //' Apache_2k.log | logscan summarize -

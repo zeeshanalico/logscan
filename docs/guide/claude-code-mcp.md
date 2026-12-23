@@ -68,8 +68,8 @@ Adding this to your project's `CLAUDE.md`, or your agent's own instructions file
 
 ```text
 For log files over a few hundred lines, call logscan `summarize` before reading or
-grepping the file. If patterns are mostly <*>, call it again with similarity 0.7.
-If it says that patterns were omitted, raise max_tokens. Use `show` for the real lines.
+grepping the file. If it says that patterns were omitted, raise max_tokens. Use `show`
+for the real lines.
 ```
 
 ## What it can access

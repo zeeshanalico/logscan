@@ -4,7 +4,7 @@ order: 7
 ---
 # logscan options reference
 
-logscan has three commands: `summarize` groups a log into patterns, `show` prints the real lines behind one pattern, and `generate` writes a sample log. This page explains every option in version 0.1.0.
+logscan has three commands: `summarize` groups a log into patterns, `show` prints the real lines behind one pattern, and `generate` writes a sample log. This page explains every option in version 0.1.1.
 
 ## logscan summarize
 
@@ -44,24 +44,28 @@ This writes a made-up web service log with a hidden incident, for demos and test
 
 ## Choosing a similarity
 
-Two lines can share a pattern only if they have the same number of words and the same first two words, after numbers and ids are replaced. `--similarity` is the share of all their words that must match.
+logscan first replaces numbers and ids, then finds the prefix that more than half of the lines share, such as a date, server name and process. It ignores that prefix and compares only the rest.
+
+Two lines can share a pattern only if they have the same number of words and start with the same two words after the prefix. If many different words appear in one of those places, such as user names, that place doesn't have to match. `--similarity` is the share of the words after the prefix that must match.
+
+The default suits most logs.
 
 | Value | When to use it |
 |---|---|
-| 0.5 | The default. Good for logs with a short prefix, such as a timestamp and level |
-| 0.7 | Patterns are full of `<*>`, which is common with syslog and Java logs |
+| 0.5 | The default. Start here |
+| 0.7 | An important pattern has several `<*>` in a row, so different messages may be merged |
 | 1.0 | Nothing may be merged except numbers and ids. Expect many more patterns |
 
 This is how many patterns four real 2,000-line logs from [Loghub](https://github.com/logpai/loghub) give:
 
 | Log | 0.5 | 0.7 | 0.9 |
 |---|---|---|---|
-| OpenSSH | 14 | 21 | 23 |
+| OpenSSH | 24 | 25 | 128 |
 | Apache errors | 12 | 12 | 12 |
-| ZooKeeper | 41 | 58 | 67 |
-| Hadoop | 53 | 109 | 136 |
+| ZooKeeper | 62 | 63 | 73 |
+| Hadoop | 98 | 121 | 136 |
 
-If higher values don't help, remove the prefix that all lines share, as shown in [Find errors in a real log](find-errors-in-a-log.md#4-know-what-a-summary-can-hide).
+[Find errors in a real log](find-errors-in-a-log.md#3-know-what-a-summary-can-hide) shows an example of raising it.
 
 ## JSON output
 

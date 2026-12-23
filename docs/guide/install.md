@@ -8,7 +8,7 @@ Install logscan with Cargo, Rust's package manager: `cargo install logscan-cli`.
 
 ## 1. Install Rust
 
-Skip this step if `cargo --version` prints 1.88 or newer. If it prints an older version, run `rustup update`.
+Skip this step if `cargo --version` prints 1.89 or newer. If it prints an older version, run `rustup update`.
 
 - **Linux and macOS:** run the command from [rustup.rs](https://rustup.rs):
 
@@ -30,7 +30,7 @@ The package is called `logscan-cli`, and the command it installs is `logscan`:
 
 ```console
 $ logscan --version
-logscan 0.1.0
+logscan 0.1.1
 ```
 
 To let an AI agent use logscan by itself, install the MCP server too. See [Use logscan with Claude Code](claude-code-mcp.md).

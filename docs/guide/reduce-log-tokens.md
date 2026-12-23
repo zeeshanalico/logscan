@@ -11,9 +11,9 @@ These are the two logs used in this guide:
 | Log | Lines | Tokens if pasted whole | Tokens in the summary |
 |---|---|---|---|
 | Sample web service log | 1,000,000 | about 17,000,000 | about 310 |
-| Real SSH server log | 2,000 | about 56,000 | about 880 |
+| Real SSH server log | 2,000 | about 56,000 | about 1,010 |
 
-These are estimates that count one token for every four characters. The real number depends on the AI model, and text full of numbers and ids usually takes more. The SSH summary uses `--similarity 0.7`.
+These are estimates that count one token for every four characters. The real number depends on the AI model, and text full of numbers and ids usually takes more.
 
 ## Paste a summary into a chat
 

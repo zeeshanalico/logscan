@@ -4,7 +4,7 @@ order: 8
 ---
 # logscan on Windows
 
-logscan should build and run on Windows 10 and 11 with Rust 1.88 or newer, but version 0.1.0 has not been tested there. These steps are based on how Rust and PowerShell work. If one of them fails, please [open an issue](https://github.com/zeeshanalico/logscan/issues).
+logscan should build and run on Windows 10 and 11 with Rust 1.89 or newer, but it has not been tested there yet. These steps are based on how Rust and PowerShell work. If one of them fails, please [open an issue](https://github.com/zeeshanalico/logscan/issues).
 
 ## Install
 
