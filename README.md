@@ -111,6 +111,9 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
    Tokens without digits aren't copied, so the common case allocates nothing.
    A line that is a JSON object, also after a prefix such as `web_1 |`, is first reduced to its level and message
    ([`json.rs`](logscan-core/src/json.rs)), see [JSON logs](#json-logs).
+   A stack trace of Java, Python, Node or Rust becomes one entry: its error, the root cause and the line of
+   your code that caused it ([`trace.rs`](logscan-core/src/trace.rs)), see
+   [why an app crashed](docs/guide/find-why-an-app-crashed.md).
 2. **Template mining** ([`drain.rs`](logscan-core/src/drain.rs)): an implementation of
    [Drain](https://jiemingzhu.github.io/pub/pjhe_icws2017.pdf). Lines are bucketed by token
    count and leading tokens, then join the most similar template; differing positions become `<*>`.

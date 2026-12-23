@@ -34,6 +34,8 @@ Call `summarize` with the absolute path. In the result:
 - `!!` marks patterns that look like errors.
 - **Rare** patterns are often the most useful. A crash usually appears once, not thousands of times.
 - `first at line N` says where the pattern first appears.
+- `caused at` names the line of the user's code that caused a crash. The whole stack trace is one entry
+  then. Versions up to 0.2.0 list every line of a stack trace separately.
 - Placeholders such as `<NUM>`, `<IP>` and `<*>` stand for the parts that vary.
 - `…` near the start of a line stands for the rest of a long header. `show` prints lines in full.
 
@@ -51,10 +53,10 @@ clock, often UTC, so convert the user's local time first and check the `Since:` 
 
 1. Call `show` with the pattern's id to see raw lines with their real values and timestamps.
 2. Read the lines around `first at line N` in the file itself, about 30 before and 30 after. What
-   happened just before an error often explains it, and stack traces continue after it.
+   happened just before an error often explains it, and in older versions the stack trace continues after it.
 3. Look for the earliest error that explains the others. The loudest one is often a consequence: a
    thousand timeouts can follow from one refused connection.
-4. If the project's source is available, open the file and line that the error names.
+4. If the project's source is available, open the file and line that `caused at` or the error names.
 
 `show` returns the first matching lines, not the latest. For a problem at a known time, pass `since` if
 `show` has it, and check that the timestamps fit. If the log covers many days, cut out the relevant part to a temporary file and

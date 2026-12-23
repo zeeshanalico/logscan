@@ -60,6 +60,46 @@ pub(crate) fn split(line: &str) -> Option<Prefixed<'_>> {
     })
 }
 
+/// The name of a container, and what it wrote. Unlike [`split`], this doesn't need an object.
+pub(crate) fn split_name(line: &str) -> Option<(&str, &str)> {
+    if let Some((pod, body)) = line
+        .strip_prefix("[pod/")
+        .and_then(|rest| rest.split_once("] "))
+    {
+        return is_name(pod).then_some((pod, body));
+    }
+    // Cheap check first: container names are short.
+    let end = line.bytes().take(100).position(|b| b == b'|')?;
+    let mut name = &line[..end];
+    if let Some(color) = name.strip_prefix('\x1b') {
+        name = color.split_once('m')?.1;
+    }
+    let name = name.trim_end();
+    let body = &line[end + 1..];
+    let body = body.strip_prefix(' ').unwrap_or(body);
+    let body = body.strip_prefix("\x1b[0m").unwrap_or(body);
+    is_name(name).then_some((name, body))
+}
+
+/// What follows the time that Docker, Kubernetes or syslog put in front of a line, with its
+/// indentation.
+pub(crate) fn split_stamp(line: &str) -> Option<&str> {
+    let rest = stamp::strip(line)?.strip_prefix(' ')?;
+    for stream in ["stdout F ", "stderr F "] {
+        if let Some(body) = rest.strip_prefix(stream) {
+            return Some(body);
+        }
+    }
+    // `host app[71]: `
+    if let Some((tag, body)) = rest.split_once("]: ") {
+        let words = tag.split(' ').count();
+        if words <= 2 && tag.contains('[') && !tag.starts_with('[') {
+            return Some(body);
+        }
+    }
+    Some(rest)
+}
+
 /// The names in a prefix, or `None` if it isn't a known one.
 fn read(prefix: &str) -> Option<Names> {
     let mut rest = prefix;

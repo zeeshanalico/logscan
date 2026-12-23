@@ -32,13 +32,14 @@ A database timeout, a failed login token and three crashes stand out, and nobody
 1. [Install logscan](install.md) on Linux, macOS or Windows
 2. [Analyze a large log file](analyze-large-log-files.md): your first summary, and how to read it
 3. [Find errors in a real log](find-errors-in-a-log.md): a walkthrough on an SSH server under attack
-4. [See what changed after a deploy](what-changed-since-a-deploy.md)
-5. [Reduce log tokens for Claude, ChatGPT and other AI tools](reduce-log-tokens.md)
-6. [Use logscan with Claude Code and other MCP clients](claude-code-mcp.md)
-7. [Analyze JSON logs](json-logs.md)
-8. [Options reference](options.md)
-9. [logscan on Windows](windows.md)
-10. [Troubleshooting](troubleshooting.md)
+4. [Find out why an app crashed](find-why-an-app-crashed.md), from the stack traces in its log
+5. [See what changed after a deploy](what-changed-since-a-deploy.md)
+6. [Reduce log tokens for Claude, ChatGPT and other AI tools](reduce-log-tokens.md)
+7. [Use logscan with Claude Code and other MCP clients](claude-code-mcp.md)
+8. [Analyze JSON logs](json-logs.md)
+9. [Options reference](options.md)
+10. [logscan on Windows](windows.md)
+11. [Troubleshooting](troubleshooting.md)
 
 ## When to use something else
 
