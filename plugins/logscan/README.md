@@ -13,10 +13,6 @@ claude plugin marketplace add zeeshanalico/logscan
 claude plugin install logscan@logscan
 ```
 
-> **Not ready yet:** the plugin installs today, but its log tools work only once the first GitHub release
-> with downloads is out. Until then, install the server with Cargo and add it as shown in the
-> [logscan README](https://github.com/zeeshanalico/logscan#use-it-from-an-ai-agent-mcp).
-
 Start a new session and ask about a log, for example:
 
 - *Why did my app crash? The log is in `logs/app.log`.*
