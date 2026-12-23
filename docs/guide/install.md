@@ -59,7 +59,7 @@ The Linux programs run on any distribution.
 
 ```console
 $ logscan --version
-logscan 0.4.0
+logscan 0.5.0
 ```
 
 ## If you see a security warning
