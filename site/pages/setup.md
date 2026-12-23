@@ -1,30 +1,83 @@
 ---
 title: Install logscan and connect it to Claude Code
-description: Install logscan with cargo, summarize your first log file, and add the MCP server to Claude Code or another AI agent.
+description: Download logscan for Windows, macOS or Linux, summarize your first log file, and add the MCP server to Claude Code or another AI agent.
 ---
 
 # Install logscan
 
-You need Rust and one command. logscan has been tested on Linux and Windows. On Windows, also read
-[logscan on Windows](../../docs/guide/windows.md), which covers build tools and file encoding.
+Download logscan for Windows, macOS or Linux, or build it with Cargo. The download needs no Rust and
+holds both `logscan` and `logscan-mcp`, the server for AI agents.
 
-## Install the command
+## Download it
 
-1. Install Rust 1.89 or newer from [rustup.rs](https://rustup.rs). If you already have it, run
-   `rustup update`.
-2. Install logscan. Cargo compiles it on your computer, which can take a few minutes.
+### macOS and Linux
 
-   ```bash
-   cargo install logscan-cli
+Run the command for your computer. It asks for your password, because it puts the programs in
+`/usr/local/bin`.
+
+**Mac with Apple silicon (M1 or newer):**
+
+```bash
+sudo mkdir -p /usr/local/bin
+curl -fL https://github.com/zeeshanalico/logscan/releases/latest/download/logscan-aarch64-apple-darwin.tar.gz | sudo tar -xzof - -C /usr/local/bin logscan logscan-mcp
+```
+
+**Mac with an Intel processor:**
+
+```bash
+sudo mkdir -p /usr/local/bin
+curl -fL https://github.com/zeeshanalico/logscan/releases/latest/download/logscan-x86_64-apple-darwin.tar.gz | sudo tar -xzof - -C /usr/local/bin logscan logscan-mcp
+```
+
+**Linux on x86-64:**
+
+```bash
+curl -fL https://github.com/zeeshanalico/logscan/releases/latest/download/logscan-x86_64-unknown-linux-musl.tar.gz | sudo tar -xzof - -C /usr/local/bin logscan logscan-mcp
+```
+
+**Linux on ARM64:**
+
+```bash
+curl -fL https://github.com/zeeshanalico/logscan/releases/latest/download/logscan-aarch64-unknown-linux-musl.tar.gz | sudo tar -xzof - -C /usr/local/bin logscan logscan-mcp
+```
+
+### Windows
+
+1. Run this in PowerShell. It unpacks both programs into a folder of their own:
+
+   ```powershell
+   Invoke-WebRequest https://github.com/zeeshanalico/logscan/releases/latest/download/logscan-x86_64-pc-windows-msvc.zip -OutFile "$env:TEMP\logscan.zip"
+   Expand-Archive "$env:TEMP\logscan.zip" "$env:LOCALAPPDATA\Programs\logscan" -Force
    ```
 
-3. Check that it works:
+2. Add that folder to your PATH. Search the Start menu for "Edit environment variables for your
+   account", select **Path**, then **Edit** and **New**, and enter
+   `%LOCALAPPDATA%\Programs\logscan`.
+3. Open a new terminal window.
 
-   ```bash
-   logscan --version
-   ```
+### Security warnings
 
-The package is called `logscan-cli`, and the command it installs is `logscan`.
+The files aren't code-signed, so Windows SmartScreen or macOS Gatekeeper may show a warning the first time you run
+them, mainly if you downloaded them in a browser. The [install guide](../../docs/guide/install.md#if-you-see-a-security-warning) says
+what to do then.
+
+## Or install with Cargo
+
+With Rust 1.89 or newer from [rustup.rs](https://rustup.rs), run:
+
+```bash
+cargo install logscan-cli
+cargo install logscan-mcp
+```
+
+The first package installs the `logscan` command. The second is only needed for AI agents. On Windows,
+Rust also needs [Microsoft's build tools](../../docs/guide/windows.md#install).
+
+## Check that it works
+
+```bash
+logscan --version
+```
 
 ## Summarize a log file
 
@@ -56,12 +109,8 @@ journalctl --since today | logscan summarize -
 
 ## Connect an AI agent
 
-`logscan-mcp` is a separate package. It is an MCP server that lets an agent summarize a log itself
-instead of searching it for one word at a time.
-
-```bash
-cargo install logscan-mcp
-```
+`logscan-mcp` is an MCP server that lets an agent summarize a log itself instead of searching it for
+one word at a time. The download includes it. With Cargo, it is the second package above.
 
 ### Claude Code
 
@@ -102,8 +151,8 @@ The server only reads files, but it can read any file your user account can.
 
 ## If something goes wrong
 
-**`logscan: command not found`.** Cargo installs into `~/.cargo/bin`. Open a new terminal, or add that
-folder to your `PATH`.
+**`logscan: command not found`.** Open a new terminal first. If that doesn't help, add the folder that
+holds logscan to your `PATH`. Cargo uses `~/.cargo/bin`.
 
 **The summary leaves patterns out.** Raise the limit, for example `--max-tokens 5000`. The default is
 2000.

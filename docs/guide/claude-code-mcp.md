@@ -8,11 +8,7 @@ The logscan MCP server lets Claude Code and other AI agents analyze large log fi
 
 ## Set it up in Claude Code
 
-1. [Install Rust](install.md) if you don't have it, then install the server:
-
-   ```bash
-   cargo install logscan-mcp
-   ```
+1. [Install logscan](install.md). The download includes the server, `logscan-mcp`. If you use Cargo, run `cargo install logscan-mcp`.
 
 2. Add it to Claude Code. `--scope user` makes it available in all your projects:
 

@@ -40,9 +40,9 @@ header [aria-current]{text-decoration:underline;text-decoration-thickness:2px}
 .band{padding-block:clamp(44px,6vw,84px);border-top:1px solid var(--line)}
 .cols{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:24px clamp(24px,5vw,72px);align-items:start}
 .stack>*+*{margin-top:18px}
-.copybox{position:relative}
-.copybox pre{padding-right:92px}
-.copybox button{position:absolute;top:8px;right:8px;min-height:40px;padding:0 12px;border:0;background:var(--ink);color:var(--bg);font:600 14px Archivo,sans-serif;cursor:pointer}
+.copybox{display:flex;align-items:flex-start;background:var(--soft)}
+.copybox pre{flex:1}
+.copybox button{flex:none;margin:8px;min-height:40px;padding:0 12px;border:0;background:var(--ink);color:var(--bg);font:600 14px Archivo,sans-serif;cursor:pointer}
 .copybox button:hover{background:var(--red);color:var(--bg)}
 
 /* Home: the log drawn as bands, one per pattern */
@@ -76,7 +76,7 @@ mark{background:none;color:inherit;border-bottom:2px solid var(--red)}
 .qa p{margin-top:8px}
 .end{background:#e4002b;color:#fff;border:0}
 .end a:hover{color:#fff;text-decoration-thickness:3px}
-.end pre{background:#fff;color:#111}
+.end pre,.end .copybox{background:#fff;color:#111}
 .end .copybox button{background:#111;color:#fff}
 .end :focus-visible{outline-color:#fff}
 
@@ -112,7 +112,7 @@ footer p:last-child{display:flex;flex-wrap:wrap;gap:4px 20px}
 }
 @media(max-width:600px){
   pre{font-size:13px}
-  .copybox{display:flex;flex-direction:column}
-  .copybox pre{padding-right:18px}
-  .copybox button{position:static;align-self:stretch}
+  .copybox{flex-direction:column;align-items:stretch}
+  .copybox pre{flex:none}
+  .copybox button{margin:0}
 }

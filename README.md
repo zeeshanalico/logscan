@@ -26,6 +26,8 @@ reduce log tokens for Claude or ChatGPT, connect an AI agent, or look up an opti
 
 ## Install
 
+[Download it](docs/guide/install.md) for Windows, macOS or Linux, or build it with Cargo:
+
 ```bash
 cargo install logscan-cli   # installs the `logscan` command
 cargo install logscan-mcp   # optional: the MCP server for AI agents
