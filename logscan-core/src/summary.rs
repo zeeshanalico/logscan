@@ -140,7 +140,7 @@ const TROUBLE_WORDS: &[&str] = &[
 ];
 
 /// Does the text contain one of `TROUBLE_WORDS`?
-fn looks_like_trouble(text: &str) -> bool {
+pub(crate) fn looks_like_trouble(text: &str) -> bool {
     let text = text.to_lowercase();
     TROUBLE_WORDS.iter().any(|word| {
         text.match_indices(word)
@@ -630,6 +630,12 @@ fn pick(mut patterns: Vec<Pattern>, total: u64, source: Source, opts: &SummaryOp
         notes,
         total_bytes: 0,
     }
+}
+
+/// The title and maybe an example of a rare pattern, for a line of text each.
+pub(crate) fn rare_text(c: &Cluster) -> (String, Option<String>) {
+    let RareText { title, example } = PatternText::new(c, false).rare;
+    (title, example)
 }
 
 fn to_pattern(c: &Cluster, total: u64, names: Option<&Names>) -> Pattern {

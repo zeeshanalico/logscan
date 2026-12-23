@@ -24,6 +24,8 @@
 //! [`summarize_with_times`] also reads the timestamps, and shows when each pattern was written.
 //! [`compare`] uses them to find the patterns that are new or more common since a given time.
 //! [`trace_request`] lists all lines that have the id of one request, in order of time.
+//!
+//! [`Watcher`] gets a log while it is being written, and says when a new kind of error appears.
 
 mod blocks;
 mod compare;
@@ -42,6 +44,7 @@ mod stamp;
 pub mod summary;
 mod timeline;
 mod trace;
+mod watch;
 
 pub use compare::{compare, examples_since, render_comparison, Change, Comparison, Period};
 pub use decode::decode;
@@ -54,6 +57,7 @@ pub use summary::{
     summarize_with_times, LogTimes, Pattern, PatternTimes, Summary, SummaryOptions,
 };
 pub use timeline::{LogError, TimeError};
+pub use watch::{NewPattern, Watcher};
 
 /// Compiles and runs the README example as a doc test.
 #[cfg(doctest)]
