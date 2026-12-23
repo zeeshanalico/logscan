@@ -72,6 +72,14 @@ pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
         .collect();
     rare_order.sort_by_key(|&i| (!patterns[i].flagged, patterns[i].count, patterns[i].first_line));
 
+    // The first pass must skip rare patterns, or they would be listed as frequent and
+    // lose their example line.
+    let common_order: Vec<usize> = by_count
+        .iter()
+        .copied()
+        .filter(|&i| patterns[i].percent >= opts.rare_percent)
+        .collect();
+
     let header_cost = 40;
     let budget = opts.max_tokens.saturating_sub(header_cost);
     let mut used = vec![false; n];
@@ -79,7 +87,7 @@ pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
     let mut frequent_idx = Vec::new();
     let mut rare_idx = Vec::new();
 
-    fill(&by_count, &patterns, &mut used, &mut frequent_idx, &mut spent, budget / 2, false);
+    fill(&common_order, &patterns, &mut used, &mut frequent_idx, &mut spent, budget / 2, false);
     fill(&rare_order, &patterns, &mut used, &mut rare_idx, &mut spent, budget, true);
     fill(&by_count, &patterns, &mut used, &mut frequent_idx, &mut spent, budget, false);
 
@@ -129,6 +137,8 @@ fn cost(p: &Pattern, with_example: bool) -> usize {
     chars.div_ceil(4)
 }
 
+/// Take patterns in `order` while they fit within `limit`. One that is too big is skipped,
+/// so it cannot hide smaller ones after it.
 fn fill(
     order: &[usize],
     patterns: &[Pattern],
@@ -144,7 +154,7 @@ fn fill(
         }
         let c = cost(&patterns[i], with_example);
         if *spent + c > limit {
-            break;
+            continue;
         }
         used[i] = true;
         *spent += c;
@@ -258,6 +268,38 @@ mod tests {
         assert!(s.rare[0].flagged);
         assert!(s.rare[0].example.as_deref().unwrap().contains("handler.rs:88"));
         assert!(s.estimated_tokens <= 150);
+    }
+
+    /// 2,000 routine lines, one very long ERROR line, then one short FATAL line.
+    fn log_with_long_error() -> String {
+        let mut text = "t INFO heartbeat ok\n".repeat(2_000);
+        text.push_str("t ERROR query failed:");
+        for _ in 0..2_000 {
+            text.push_str(" column");
+        }
+        text.push_str("\nt FATAL worker panic: index out of range\n");
+        text
+    }
+
+    #[test]
+    fn long_rare_line_does_not_hide_later_errors() {
+        let clusters = parse(&log_with_long_error(), &Config::default());
+        for max_tokens in [150, 2_000] {
+            let s = summarize(
+                &clusters,
+                &SummaryOptions {
+                    max_tokens,
+                    ..Default::default()
+                },
+            );
+
+            assert_eq!(s.frequent.len(), 1, "max_tokens={max_tokens}");
+            assert_eq!(s.rare.len(), 1, "max_tokens={max_tokens}");
+            assert!(s.rare[0].template.contains("FATAL"));
+            assert!(s.rare[0].example.is_some());
+            assert_eq!(s.omitted_patterns, 1);
+            assert!(s.estimated_tokens <= max_tokens);
+        }
     }
 
     #[test]
