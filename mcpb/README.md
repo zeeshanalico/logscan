@@ -19,10 +19,27 @@ Raise the version in one pull request, in all of these places. Its checks fail i
 - [`plugin.json`](../plugins/logscan/.claude-plugin/plugin.json): `version`, and the one in the
   `mcpServers` URL. The plugin names one release, so users get a server that was tested with it.
 
-Once it is merged, the [release workflow](../.github/workflows/release.yml) builds the downloads and
-creates the tag and the GitHub release. New plugin installs have no tools until it finishes, which
-takes a few minutes. Publish the same commit to crates.io with `cargo publish --workspace --locked`.
-After that, the workflow [updates the MCP Registry](../.github/workflows/mcp-registry.yml). It waits
-up to 20 minutes for the crates.io version. If that comes later, run the workflow by hand.
+Once it is merged, the [release workflow](../.github/workflows/release.yml) builds the downloads,
+publishes the crates on crates.io, creates the tag and the GitHub release, and
+[updates the MCP Registry](../.github/workflows/mcp-registry.yml). New plugin installs have no tools
+until it finishes, which takes about 15 minutes. If a job fails, fix the cause and choose
+**Re-run failed jobs**. Crates that are already published are skipped.
+
+### Signing in to crates.io
+
+No token is stored. crates.io trusts the release workflow through
+[trusted publishing](https://crates.io/docs/trusted-publishing), which is set up once for each crate,
+under **Settings** and **Trusted Publishing**:
+
+| Field | Value |
+|---|---|
+| Publisher | GitHub |
+| Repository owner | `zeeshanalico` |
+| Repository name | `logscan` |
+| Workflow filename | `release.yml` |
+| Environment name | leave empty |
+
+A new crate must be published by hand once before it can be set up, and be added to the list in the
+workflow.
 
 Users get a plugin update only when its `version` changes, also for changes to the skill.

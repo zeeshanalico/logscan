@@ -1,6 +1,7 @@
 # Builds the ready-made downloads. To release, raise the version in Cargo.toml on main: if that
-# version has no tag yet, this builds it, then creates the tag and the GitHub release.
-# Pull requests that touch the build run everything except the last job, so nothing is published.
+# version has no tag yet, this builds it, publishes it on crates.io, creates the tag and the GitHub
+# release, and updates the MCP Registry.
+# Pull requests that touch the build only build and test, so nothing is published.
 name: Release
 
 on:
@@ -182,9 +183,52 @@ jobs:
           path: dist
       - run: node npm/test.js dist/logscan-mcp-*.tgz
 
-  publish:
+  # Comes before the GitHub release, so that a refused sign-in can't leave half a release. crates.io
+  # accepts this repository and the name of this file, so don't rename it. See mcpb/README.md.
+  crates:
+    name: Publish on crates.io
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [version, package, npm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # to sign in to crates.io
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      # A version can't be published twice. So if this job failed halfway, a new run does the rest.
+      - name: Find the crates to publish
+        id: find
+        run: |
+          crates=()
+          for crate in logscan-core logscan-cli logscan-mcp; do
+            versions=$(curl -fsSL --retry 5 "https://index.crates.io/lo/gs/$crate")
+            if jq -en --arg v "$VERSION" 'any(inputs; .vers == $v)' <<< "$versions" > /dev/null; then
+              echo "$crate $VERSION is already on crates.io"
+            else
+              crates+=(--package "$crate")
+            fi
+          done
+          echo "crates=${crates[*]}" | tee -a "$GITHUB_OUTPUT"
+      # The token is made for this run and expires after 30 minutes.
+      - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.find.outputs.crates != ''
+        id: auth
+      - name: Publish
+        if: steps.find.outputs.crates != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CRATES: ${{ steps.find.outputs.crates }}
+        # shellcheck disable=SC2086 # one word for each argument
+        run: cargo publish --locked $CRATES
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [version, crates]
     runs-on: ubuntu-latest
     permissions:
       contents: write

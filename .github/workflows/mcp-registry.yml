@@ -24,7 +24,7 @@ jobs:
         working-directory: logscan-mcp
     steps:
       - uses: actions/checkout@v7
-      # The registry looks for its name in the README on crates.io, where publishing is a separate step.
+      # The registry looks for its name in the README on crates.io, which can take a while to show it.
       - name: Wait for the version on crates.io
         run: |
           version=$(jq -r .version server.json)
