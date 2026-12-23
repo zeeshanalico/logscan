@@ -111,9 +111,15 @@ jobs:
               *) tar -xzf "$archive" -C "bin/$target" ;;
             esac
           done
-      # Used by the Claude Code plugin. A release always needs it.
-      - if: github.ref_type == 'tag' || hashFiles('mcpb/pack.sh') != ''
-        run: mcpb/pack.sh bin dist/logscan-mcp.mcpb
+      # The bundle that the Claude Code plugin downloads.
+      - run: mcpb/pack.sh bin dist/logscan-mcp.mcpb
+      - name: Try the bundle
+        run: |
+          unzip -q dist/logscan-mcp.mcpb -d try
+          cat try/manifest.json
+          init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+          echo "$init" | sh try/server/launch.sh | tee reply.txt
+          grep -q '"serverInfo"' reply.txt
       - run: cd dist && sha256sum -- * | tee SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
