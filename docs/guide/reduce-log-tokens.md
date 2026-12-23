@@ -1,6 +1,7 @@
 ---
 title: Reduce log tokens for Claude, ChatGPT and other AI tools
 order: 4
+description: "Paste a few hundred tokens into Claude or ChatGPT instead of millions: summarize the log file first, and choose how long the summary may be."
 ---
 # How to reduce log tokens for Claude, ChatGPT and other AI tools
 

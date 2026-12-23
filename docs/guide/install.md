@@ -1,6 +1,7 @@
 ---
 title: Install logscan on Linux, macOS or Windows
 order: 1
+description: "Download logscan for Windows, macOS or Linux and put it on your PATH, or build it with Cargo. The download doesn't need Rust."
 ---
 # Install logscan
 

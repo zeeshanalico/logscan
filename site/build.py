@@ -175,6 +175,8 @@ class Builder:
             for p in self.guide
         )
         following = self.guide[self.guide.index(page) + 1 :][:1]
+        if re.search(r"^Next: .*\s*\Z", page.text, re.M):  # the page has its own link
+            following = []
         for p in following:
             article += (
                 f'<p class="next">Next: <a href="{self.href(page.path, p.path)}">'
@@ -250,8 +252,8 @@ class Builder:
         home = Page(
             path="",
             title="logscan: analyze large log files from the terminal or an AI agent",
-            description="Free, open source command line tool and MCP server that summarizes huge "
-            "log files into a few patterns, so you or an AI agent can find the rare errors.",
+            description="Free command line tool and MCP server that summarizes huge log files: rare "
+            "errors, crashes, what changed since a deploy, and one request across files.",
             body=(SITE / "pages/index.html").read_text(encoding="utf-8"),
             kind="home",
         )

@@ -1,6 +1,7 @@
 ---
 title: "Analyze logs with Claude Code: the logscan MCP server"
 order: 5
+description: "Let Claude Code and other AI agents analyze large log files by themselves with the logscan MCP server and its four tools."
 ---
 # Analyze logs with Claude Code and other MCP clients
 

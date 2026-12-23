@@ -1,6 +1,7 @@
 ---
 title: How to see what changed in a log after a deploy
 order: 3.5
+description: "Compare a log before and after a deploy with logscan diff. It lists only the patterns that are new or more common since then, errors first."
 ---
 # How to see what changed in a log after a deploy
 

@@ -3,7 +3,7 @@
 <div class="intro">
 <h1>Read a million log lines in about 500 tokens</h1>
 <div class="stack">
-<p>logscan analyzes large log files. It groups every line into a pattern, counts them, and lists rare errors first. Run it in your terminal, or let an AI agent call it over MCP.</p>
+<p>logscan analyzes large log files. It groups every line into a pattern, counts them, and lists rare errors first. It also shows what changed since a deploy, why an app crashed, and what happened to one request. Run it in your terminal, or let an AI agent call it over MCP.</p>
 <pre class="copy">cargo install logscan-cli</pre>
 <p>No Rust? <a href="{{root}}setup/{{index}}#download-it">Download it for Windows, macOS or Linux</a></p>
 </div>
@@ -32,7 +32,7 @@
 <p>Set <code>--max-tokens</code> to choose how long the summary may be. Up to half the budget goes to the most frequent patterns and the rest to errors and rare lines, errors first.</p>
 </div>
 </div>
-<pre class="out" tabindex="0" aria-label="Example logscan output">$ logscan summarize app.log --max-tokens 600
+<pre class="out" tabindex="0" aria-label="Example logscan output">$ logscan summarize app.log
 1,000,000 lines -&gt; 9 patterns (showing 9, ~511 tokens)
 
 Most frequent:
@@ -54,18 +54,113 @@ first seen at line 609836
 
 <section class="band">
 <div class="cols">
+<h2>See what changed since the deploy</h2>
+<div class="stack">
+<p>Give <code>diff</code> the time of the deploy. It compares the log before and after, and lists only the patterns that are new or clearly more common, errors first.</p>
+<p>In the sample log, that leaves two of nine patterns: the database timeouts and the crashes. <a href="{{root}}guide/what-changed-since-a-deploy/{{index}}">More about diff</a></p>
+</div>
+</div>
+<pre class="out" tabindex="0" aria-label="Example output of logscan diff">$ logscan diff app.log --since 15:10
+Before: 2026-12-04 14:00:00Z to 2026-12-04 15:10:00Z (1h 10m), 600,000 lines, 8,571 per minute
+Since:  2026-12-04 15:10:00Z to 2026-12-04 15:56:39Z (46m 39s), 400,000 lines, 8,574 per minute
+2 of 9 patterns are new or more common (showing 2, ~352 tokens)
+
+New:
+  [31d6dd9b]       6,659x  first at 2026-12-04 15:10:00Z, line 600,001  <span class="hit">!!</span> &lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; ERROR db query timeout after &lt;NUM&gt; on pool &lt;ID&gt;
+      e.g. 2026-12-04T15:10:00.000Z ERROR db query timeout after 5042ms on pool replica-3
+  [fd02fdbe]           3x  first at 2026-12-04 15:11:08Z, line 609,836  <span class="hit">!!</span> &lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; FATAL worker panic: ...
+      e.g. 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88</pre>
+</section>
+
+<section class="band">
+<div class="cols">
+<h2>Follow one request through every service</h2>
+<div class="stack">
+<p>A customer sends you a request id. <code>trace</code> finds its lines in all your logs and puts them in order of time. If a line also has a trace id, it follows that too, because a service may log only one of them.</p>
+<p>Here the payment service waited two seconds for the card service, and the customer got a 502. <a href="{{root}}guide/follow-a-request/{{index}}">More about trace</a></p>
+</div>
+</div>
+<figure class="trace">
+<pre class="copy">logscan trace logs 7f3a9c21e04b5d68</pre>
+<ol>
+<li><b>+0.000 s</b><i style="--x:0%"></i><p><code>gateway.log</code> POST /orders</p></li>
+<li><b>+0.012 s</b><i style="--x:.6%"></i><p><code>api.log</code> creating order 30017</p></li>
+<li><b>+0.031 s</b><i style="--x:1.5%"></i><p><code>payments.log</code> charging card</p></li>
+<li class="bad"><b>+2.036 s</b><i style="--x:99.3%"></i><p><code>payments.log</code> card service did not answer: timeout after 2000 ms</p></li>
+<li class="bad"><b>+2.041 s</b><i style="--x:99.6%"></i><p><code>api.log</code> could not create order 30017, caused at PaymentClient.java:88</p></li>
+<li class="bad"><b>+2.050 s</b><i style="--x:100%"></i><p><code>gateway.log</code> 502 for POST /orders</p></li>
+</ol>
+<figcaption>The entries that logscan finds for this example request, drawn on a line of 2.05 seconds. The command prints them as text. Entries that look like errors are red.</figcaption>
+</figure>
+</section>
+
+<section class="band">
+<div class="cols">
+<div class="stack">
+<h2>A whole crash is one entry</h2>
+<p>Dozens of stack trace lines become one entry: the error, its root cause, how often it happened, and the line of your code that caused it.</p>
+<p>This works for Java, Python, Node and Rust. Go, C#, Ruby and PHP traces are not put together yet. <a href="{{root}}guide/find-why-an-app-crashed/{{index}}">More about crashes</a></p>
+</div>
+<pre class="wrap" tabindex="0" aria-label="A crash in a logscan summary">[726d1aa0]  10x  <span class="hit">!!</span> ERROR [main] c.a.App - Request &lt;NUM&gt; failed
+java.lang.IllegalStateException: could not process order &lt;NUM&gt;
+Caused by: java.util.NoSuchElementException: order &lt;NUM&gt; not found
+    <span class="hit">caused at com.acme.App$Orders.load(App.java:6)</span></pre>
+</div>
+</section>
+
+<section class="band">
+<div class="cols">
+<div class="stack">
+<h2>Point it at a folder, .gz files included</h2>
+<p>logscan reads every log in the folder, also rotated ones, and prints one summary that says which file each pattern is in. Nothing is unpacked to disk. <a href="{{root}}guide/analyze-several-log-files/{{index}}">More about folders</a></p>
+</div>
+<pre tabindex="0" aria-label="Start of a summary of a folder">$ logscan summarize logs
+91,770 lines in 3 files -&gt; 6 patterns (showing 6, ~430 tokens)
+
+Files in logs/:
+       41,212 lines  api.log.1.gz
+        9,001 lines  worker.log
+       41,557 lines  api.log</pre>
+</div>
+</section>
+
+<section class="band">
+<div class="cols">
+<div class="stack">
+<h2>How often it finds a hidden error</h2>
+<p>We hid 48 kinds of error messages in 16 real logs of 2,000 lines, one at a time, and counted how often the default summary showed them.</p>
+<p>An error without a word such as “error” or “failed” is easier to miss, and a small token limit makes that much worse. In three of the 16 logs, not one of these was shown at the default limit.</p>
+</div>
+<div class="stack">
+<dl class="bars found">
+<dt>With an error word</dt><dd><i style="--v:.99"></i><b>99%</b></dd>
+<dt>Without one</dt><dd><i style="--v:.73"></i><b>72–74%</b></dd>
+<dt>Without one, 800-token limit</dt><dd><i style="--v:.165"></i><b>16–17%</b></dd>
+</dl>
+<p class="small">Measured with logscan 0.3.0 on the Loghub samples. The default limit is 3,400 tokens. <a href="{{repo}}/tree/main/benchmarks/accuracy">Method and all results</a></p>
+</div>
+</div>
+<div class="qa">
+<div><h3>Not every rare line is kept</h3><p>Of 602 line types that occur only once in those logs, the default summary showed 38%. A limit of 12,800 tokens showed 73%. The first line of a summary says how many patterns are shown, so raise <code>--max-tokens</code> if some are missing.</p></div>
+<div><h3>Grouping isn’t perfect</h3><p>On whole log lines, 72% of lines land in exactly the right group. On messages alone it is 80%. The original Drain parser gets 70% there with one setting for all logs, and 87% when tuned for each log.</p></div>
+</div>
+</section>
+
+<section class="band">
+<div class="cols">
 <div class="stack">
 <h2>Give Claude Code a log bigger than its context window</h2>
 <p>An AI agent can’t read a 65 MB log, so it samples and guesses. <code>logscan-mcp</code> is an MCP server that lets the agent call logscan itself.</p>
-<p>The server comes with the logscan download, or from <code>cargo install logscan-mcp</code>. It works with MCP clients that can start a local program. <a href="{{root}}setup/{{index}}#connect-an-ai-agent">See the setup steps</a></p>
+<p>The Claude Code plugin downloads the server for you. Other MCP clients that can start a local program work too: the server is in the logscan download. <a href="{{root}}setup/{{index}}#connect-an-ai-agent">See the setup steps</a></p>
 </div>
 <div class="stack">
-<pre class="copy">claude mcp add logscan -- logscan-mcp</pre>
+<h3>Install the Claude Code plugin</h3>
+<pre class="copy">claude plugin marketplace add zeeshanalico/logscan
+claude plugin install logscan@logscan</pre>
 <h3>Then ask, for example</h3>
-<p>“Summarize /var/log/app.log and show me the rare errors.”</p>
+<p>“We deployed at 15:10. What is new in /var/log/app.log since then?”</p>
 <h3>What the agent can call</h3>
-<p><code>summarize</code> returns the patterns in a file, within a token limit the agent can set.</p>
-<p><code>show</code> returns the raw lines behind one pattern.</p>
+<p><code>summarize</code> for the patterns, <code>diff</code> for what is new since a time, <code>show</code> for the raw lines behind a pattern, and <code>trace</code> for one request.</p>
 </div>
 </div>
 </section>
@@ -95,10 +190,10 @@ first seen at line 609836
 </div>
 <div class="stack">
 <dl class="bars">
-<dt>All cores</dt><dd><i style="--w:26%"></i><b>372 ms</b></dd>
-<dt>One core</dt><dd><i style="--w:70%"></i><b>1,010 ms</b></dd>
+<dt>All cores</dt><dd><i style="--v:.404"></i><b>430 ms</b></dd>
+<dt>One core</dt><dd><i style="--v:1"></i><b>1,065 ms</b></dd>
 </dl>
-<p class="small">Median of 40 runs of logscan 0.1.1 on a 1,000,000-line, 64.7 MiB synthetic log, on a cloud VM with 4 vCPUs. Parsing only: reading the file and printing are not included. <a href="{{repo}}#benchmarks">Benchmark details</a></p>
+<p class="small">Median of 40 runs of logscan 0.4.0 on a 1,000,000-line, 64.7 MiB synthetic log, on a cloud VM with 4 vCPUs. This includes reading the file, which was already in the system’s cache. <a href="{{repo}}#benchmarks">Benchmark details</a></p>
 </div>
 </div>
 </section>
@@ -109,10 +204,11 @@ first seen at line 609836
 <div><h3>How do I analyze a log file that is too big for an AI model?</h3><p>Summarize it first. Run <code>logscan summarize app.log --max-tokens 3000</code> and paste the result into your chat, or connect the MCP server so the agent does it itself.</p></div>
 <div><h3>Does my log leave my computer?</h3><p>logscan runs locally and only reads the file. If you use it through an AI agent, the summary goes to that agent’s model. Example lines are printed as they are, so check for secrets before sharing them.</p></div>
 <div><h3>Which log formats work?</h3><p>Plain text with one entry per line, and JSON lines, including mixed files, Docker’s JSON wrapper and JSON after a container name, as in <code>docker compose logs</code>. No format has to be configured. A stack trace of Java, Python, Node or Rust is one entry, with the line of code that caused it. Files can be UTF-8, plain ASCII, or UTF-16 as Windows PowerShell saves it.</p></div>
-<div><h3>Can it read several files at once?</h3><p>Yes. <code>logscan summarize logs/</code> reads every log in a folder, including rotated <code>.gz</code> files, and says which file each pattern is in. This needs version 0.3.0 or newer.</p></div>
 <div><h3>How large can the file be?</h3><p>Larger than your RAM. logscan keeps only a small part of the file in memory: a 10.8 GB log took one to two minutes and 0.4 GB of memory on a machine with 4 virtual CPUs.</p></div>
 <div><h3>Are the token counts exact?</h3><p>No. They are estimated as one token per 2.5 characters, because logs are full of numbers and ids, which take more tokens than English text. The exact number depends on the model.</p></div>
 <div><h3>Can I use it in scripts?</h3><p>Yes. <code>--json</code> prints structured output, and a file name of <code>-</code> reads from standard input, as in <code>journalctl | logscan summarize -</code>.</p></div>
+<div><h3>When should I use something else?</h3><p>If you know the exact text you want, <code>grep</code> is faster. For charts, alerts or months of history, use a log platform. logscan reads the files you give it and stores nothing.</p></div>
+<div><h3>Can it follow a live log?</h3><p>No. It waits for its input to end, so <code>tail -f</code> doesn’t work. Run it again to include new lines.</p></div>
 </div>
 </section>
 
@@ -121,7 +217,8 @@ first seen at line 609836
 <h2>Try it on a sample log</h2>
 <div class="stack">
 <pre class="copy">logscan generate app.log
-logscan summarize app.log</pre>
+logscan summarize app.log
+logscan diff app.log --since 15:10</pre>
 <p><a href="{{root}}setup/{{index}}">Install logscan first</a>. The setup page also covers your own logs and AI agents.</p>
 </div>
 </div>

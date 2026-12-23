@@ -1,6 +1,7 @@
 ---
 title: How to follow one request through several log files
 order: 3.7
+description: "Follow a request id or trace id through the logs of all your services. logscan trace prints its lines in order of time, across files."
 ---
 # How to follow one request through several log files
 
