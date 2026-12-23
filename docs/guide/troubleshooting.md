@@ -68,15 +68,27 @@ Drill down: logscan show - <id>
 
 logscan treats every line separately, so each line of a stack trace becomes its own pattern. The line with the exception name is usually marked `!!`. To see the whole trace, take the "first at line" number and print the lines around it with `sed -n '100,140p' app.log`.
 
-## Patterns look empty or have strange gaps between letters
+## The summary is garbled, or errors have no `!!`
 
-The file is probably UTF-16, which is common for files saved by Windows tools. Convert it:
+The file is probably UTF-16, which logscan can't read properly. This is common for files saved by Windows tools, including `>` in Windows PowerShell 5.1. Convert it:
 
 ```bash
 iconv -f UTF-16 -t UTF-8 app.log > app-utf8.log
 ```
 
 On Windows, see [Save command output as UTF-8](windows.md#save-command-output-as-utf-8).
+
+## The "Drill down" command fails
+
+If the path of your log contains a space, put quotes around it. The suggested command leaves them out:
+
+```bash
+logscan show "my app/app.log" 31d6dd9b
+```
+
+## `failed printing to stdout`
+
+logscan prints this crash message when the program it is piped into stops early, as `head` can. Your log is not affected, and what was printed before it is still correct. To avoid it, save the summary to a file first.
 
 ## It uses too much memory or gets killed
 

@@ -4,7 +4,7 @@ order: 8
 ---
 # logscan on Windows
 
-logscan should build and run on Windows 10 and 11 with Rust 1.89 or newer, but it has not been tested there yet. These steps are based on how Rust and PowerShell work. If one of them fails, please [open an issue](https://github.com/zeeshanalico/logscan/issues).
+logscan works on Windows. The command-line tool and the MCP server have been tested there, and there are two things to watch for: [UTF-16 files](#save-command-output-as-utf-8) and [paths with spaces](#summarize-a-log). It needs Rust 1.89 or newer. If something fails, please [open an issue](https://github.com/zeeshanalico/logscan/issues).
 
 ## Install
 
@@ -28,11 +28,13 @@ logscan summarize "C:\Logs\my app\app.log"
 logscan show "C:\Logs\my app\app.log" 31d6dd9b
 ```
 
+The "Drill down" command at the end of a summary leaves the quotes out, so add them yourself when you copy it.
+
 Files with Windows line endings are fine. The SSH log in [this walkthrough](find-errors-in-a-log.md) has them.
 
 ## Save command output as UTF-8
 
-logscan expects UTF-8 text. In Windows PowerShell 5.1, which comes with Windows, `>` writes UTF-16 instead. Patterns from a UTF-16 file have a hidden character between all the letters, and `!!` never appears. Save the file as UTF-8:
+logscan can't read UTF-16 files properly, and that is what `>` creates in Windows PowerShell 5.1, the version that comes with Windows. The summary comes out garbled, and errors are not marked with `!!`. Use `Out-File` with UTF-8 instead of `>`:
 
 ```powershell
 ipconfig /all | Out-File -Encoding utf8 output.log
