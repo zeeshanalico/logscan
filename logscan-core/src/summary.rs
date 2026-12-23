@@ -21,14 +21,17 @@
 //! with the tokenizers of GPT-4, GPT-4o and Claude 2.
 
 use std::cmp::Reverse;
+use std::io::{Read, Seek};
 use std::ops::Range;
 
 use serde::Serialize;
 
-use crate::drain::{parse_timed, Cluster, Config, Times};
+use crate::blocks::Blocks;
+use crate::drain::{parse_timed, Cluster, Config};
 use crate::json::is_json;
+use crate::sample::Sample;
 use crate::stamp::SECOND;
-use crate::timeline::{Slots, TimeError, Timeline};
+use crate::timeline::{LogError, Slots, Timeline};
 
 const ERROR_WORDS: &[&str] = &[
     "error",
@@ -267,20 +270,21 @@ pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
 }
 
 /// Parse a log and summarize it, with the times at which each pattern was written.
+/// The log is the raw bytes of a file, which may be larger than memory, as for
+/// [`parse_reader`](crate::parse_reader).
+///
 /// Fails if the log has no timestamps that can be read.
 pub fn summarize_with_times(
-    text: &str,
+    log: impl Read + Seek + Send,
     config: &Config,
     opts: &SummaryOptions,
-) -> Result<Summary, TimeError> {
-    let lines: Vec<&str> = text.lines().collect();
-    let timeline = Timeline::read(&lines)?;
+) -> Result<Summary, LogError> {
+    let mut blocks = Blocks::new(log, config.chunk_lines);
+    let sample = Sample::read(&mut blocks)?;
+    let timeline = Timeline::read(&mut blocks, &sample)?;
     let buckets = timeline.buckets();
-    let times = Times {
-        timeline: &timeline,
-        slots: &Slots::buckets(&buckets),
-    };
-    let clusters = parse_timed(&lines, config, times);
+    let slots = Slots::buckets(&buckets);
+    let clusters = parse_timed(&mut blocks, &sample, config, &timeline, &slots)?;
 
     let total: u64 = clusters.iter().map(|c| c.count).sum();
     let patterns = clusters
@@ -621,6 +625,7 @@ pub fn render_examples(c: &Cluster) -> String {
 mod tests {
     use super::*;
     use crate::drain::{parse, Config};
+    use std::io::Cursor;
 
     #[test]
     fn rare_errors_survive_a_tiny_budget() {
@@ -790,7 +795,7 @@ mod tests {
     #[test]
     fn times_show_when_each_pattern_was_written() {
         let s = summarize_with_times(
-            &log_with_times(),
+            Cursor::new(log_with_times()),
             &Config::default(),
             &SummaryOptions::default(),
         )
@@ -823,7 +828,7 @@ mod tests {
         };
         let opts = SummaryOptions::default();
         let plain = summarize(&crate::parse(&text, &config), &opts);
-        let timed = summarize_with_times(&text, &config, &opts).unwrap();
+        let timed = summarize_with_times(Cursor::new(&text), &config, &opts).unwrap();
         assert!(!serde_json::to_string(&plain).unwrap().contains("times"));
 
         let describe = |s: &Summary| {
@@ -856,7 +861,8 @@ mod tests {
                 chunk_lines,
                 ..Config::default()
             };
-            let s = summarize_with_times(&text, &config, &SummaryOptions::default()).unwrap();
+            let s = summarize_with_times(Cursor::new(&text), &config, &SummaryOptions::default())
+                .unwrap();
             assert_eq!(s.total_patterns, 1);
             let p = &s.frequent[0];
             let times = p.times.as_ref().unwrap();

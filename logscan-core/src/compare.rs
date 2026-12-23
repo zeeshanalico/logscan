@@ -10,12 +10,16 @@
 //!
 //! Error-like patterns come first in both lists.
 
+use std::io::{Read, Seek};
+
 use serde::Serialize;
 
-use crate::drain::{parse_timed, Cluster, Config, Times};
+use crate::blocks::Blocks;
+use crate::drain::{parse_timed, Cluster, Config};
+use crate::sample::Sample;
 use crate::stamp::SECOND;
 use crate::summary::{duration, fill, group_digits, tokens, truncate, SummaryOptions, MAX_CHARS};
-use crate::timeline::{Moment, Slots, TimeError, Timeline};
+use crate::timeline::{LogError, Moment, Slots, Timeline};
 
 /// A pattern must have at least this many lines since then to count as more common.
 const MIN_LINES: u64 = 5;
@@ -65,16 +69,17 @@ pub struct Comparison {
 }
 
 /// Parse a log and find the patterns that are new or more common since a time, written as in the
-/// log or like `2026-12-04 15:10`, `Dec 4 15:10` or `15:10`.
+/// log or like `2026-12-04 15:10`, `Dec 4 15:10` or `15:10`. The log is the raw bytes of a file,
+/// which may be larger than memory, as for [`parse_reader`](crate::parse_reader).
 ///
 /// Fails if the log has no timestamps, or if the time is not inside the log.
 pub fn compare(
-    text: &str,
+    log: impl Read + Seek + Send,
     since: &str,
     config: &Config,
     opts: &SummaryOptions,
-) -> Result<Comparison, TimeError> {
-    let (timeline, split, clusters) = parse_split(text, since, config)?;
+) -> Result<Comparison, LogError> {
+    let (timeline, split, clusters) = parse_split(log, since, config)?;
 
     let total = |slot: usize| clusters.iter().map(|c| counts(c)[slot]).sum();
     let period = |from, to, lines| Period {
@@ -144,21 +149,16 @@ pub fn compare(
 
 /// Parse a log and count every pattern before and since a time.
 fn parse_split(
-    text: &str,
+    log: impl Read + Seek + Send,
     since: &str,
     config: &Config,
-) -> Result<(Timeline, Moment, Vec<Cluster>), TimeError> {
-    let lines: Vec<&str> = text.lines().collect();
-    let timeline = Timeline::read(&lines)?;
+) -> Result<(Timeline, Moment, Vec<Cluster>), LogError> {
+    let mut blocks = Blocks::new(log, config.chunk_lines);
+    let sample = Sample::read(&mut blocks)?;
+    let timeline = Timeline::read(&mut blocks, &sample)?;
     let split = timeline.locate(since)?;
-    let clusters = parse_timed(
-        &lines,
-        config,
-        Times {
-            timeline: &timeline,
-            slots: &Slots::split(split),
-        },
-    );
+    let slots = Slots::split(split);
+    let clusters = parse_timed(&mut blocks, &sample, config, &timeline, &slots)?;
     Ok((timeline, split, clusters))
 }
 
@@ -322,12 +322,12 @@ fn rate(lines: u64, seconds: i64) -> String {
 /// Raw example lines of one pattern since a time, or `None` if no pattern has that id.
 /// `config.max_examples` is the number of lines.
 pub fn examples_since(
-    text: &str,
+    log: impl Read + Seek + Send,
     id: &str,
     since: &str,
     config: &Config,
-) -> Result<Option<String>, TimeError> {
-    let (timeline, split, clusters) = parse_split(text, since, config)?;
+) -> Result<Option<String>, LogError> {
+    let (timeline, split, clusters) = parse_split(log, since, config)?;
     Ok(clusters.iter().find(|c| c.id() == id).map(|c| {
         let [before, after] = counts(c);
         let mut out = format!(
@@ -346,6 +346,7 @@ pub fn examples_since(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     /// Two days before a deploy at noon and three hours after it. Requests double in the
     /// daytime. The deploy brings a panic and makes a rare timeout frequent.
@@ -385,7 +386,13 @@ mod tests {
             max_tokens,
             ..Default::default()
         };
-        compare(&deploy_log(), "2026-12-04 12:00", &config, &opts).unwrap()
+        compare(
+            Cursor::new(deploy_log()),
+            "2026-12-04 12:00",
+            &config,
+            &opts,
+        )
+        .unwrap()
     }
 
     fn templates(changes: &[Change]) -> Vec<&str> {
@@ -471,7 +478,7 @@ mod tests {
             ..Config::default()
         };
         let id = &compared(2_000).more_common[0].id;
-        let text = examples_since(&deploy_log(), id, "12:00", &config)
+        let text = examples_since(Cursor::new(deploy_log()), id, "12:00", &config)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -483,7 +490,7 @@ mod tests {
                  2026-12-04T12:03:30Z ERROR query timeout after 2883ms\n"
             )
         );
-        let missing = examples_since(&deploy_log(), "00000000", "12:00", &config);
-        assert_eq!(missing, Ok(None));
+        let missing = examples_since(Cursor::new(deploy_log()), "00000000", "12:00", &config);
+        assert_eq!(missing.unwrap(), None);
     }
 }

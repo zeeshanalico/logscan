@@ -25,18 +25,24 @@
 //! on each chunk with rayon, then feeds every chunk's templates (with their counts)
 //! into one final Drain. Masking and matching, the expensive parts, run in parallel;
 //! the merge step only sees a few templates per chunk.
+//!
+//! ## Memory
+//!
+//! [`parse_reader`] does the same without loading the log. It reads the log twice, first to find
+//! the header, and keeps only a few chunks in memory at a time.
 
 use std::borrow::Cow;
+use std::io::{self, Cursor, Read, Seek};
 use std::sync::Arc;
 
-use rayon::prelude::*;
-
+use crate::blocks::{Block, Blocks};
 use crate::fnv::Fnv;
 use crate::header::Header;
 use crate::json::tokenize_json;
 use crate::mask::tokenize;
+use crate::sample::Sample;
 use crate::summary::Severity;
-use crate::timeline::{Slots, Tally, Timeline};
+use crate::timeline::{Moment, Slots, Tally, Timeline};
 
 /// Placeholder for template positions that vary between lines.
 pub const WILDCARD: &str = "<*>";
@@ -55,7 +61,8 @@ pub struct Config {
     pub prefix_depth: usize,
     /// How many raw example lines to keep per template.
     pub max_examples: usize,
-    /// Lines per chunk in [`parse_parallel`].
+    /// Lines per chunk in [`parse_parallel`] and [`parse_reader`]. A chunk of very long lines
+    /// ends earlier, to save memory.
     pub chunk_lines: usize,
 }
 
@@ -149,14 +156,13 @@ impl Drain {
     }
 
     /// Like [`Drain::add_line`], and also count the line in its slot of time.
-    fn add_timed_line(&mut self, line: &str, line_no: usize, times: Times) {
+    fn add_timed_line(&mut self, line: &str, line_no: usize, moment: Moment, slots: &Slots) {
         let (tokens, severity) = read(line);
         if tokens.is_empty() {
             return;
         }
-        let moment = times.timeline.moment(line_no - 1);
-        let slot = times.slots.of(moment);
-        let examples: &[&str] = if slot >= times.slots.examples_from {
+        let slot = slots.of(moment);
+        let examples: &[&str] = if slot >= slots.examples_from {
             &[line]
         } else {
             &[]
@@ -164,7 +170,7 @@ impl Drain {
         let idx = self.add_tokens(&tokens, severity, 1, line_no, examples);
         self.clusters[idx]
             .tally
-            .get_or_insert_with(|| Tally::new(moment, times.slots.len()))
+            .get_or_insert_with(|| Tally::new(moment, slots.len()))
             .add(moment, slot);
     }
 
@@ -373,10 +379,9 @@ fn similarity<T: AsRef<str>>(template: &[String], tokens: &[T]) -> f64 {
 
 /// Parse on a single thread. Useful as a baseline for benchmarks.
 pub fn parse(text: &str, config: &Config) -> Vec<Cluster> {
-    let lines: Vec<&str> = text.lines().collect();
-    let header = Header::detect(&lines, config.prefix_depth);
+    let header = Header::detect(&Sample::of(text), config.prefix_depth);
     let mut drain = Drain::with_header(config.clone(), Arc::new(header));
-    for (i, line) in lines.iter().enumerate() {
+    for (i, line) in text.lines().enumerate() {
         drain.add_line(line, i + 1);
     }
     drain.into_clusters()
@@ -384,53 +389,62 @@ pub fn parse(text: &str, config: &Config) -> Vec<Cluster> {
 
 /// Parse using all CPU cores (see the module docs for how chunks are merged).
 pub fn parse_parallel(text: &str, config: &Config) -> Vec<Cluster> {
-    let lines: Vec<&str> = text.lines().collect();
-    parse_chunks(&lines, config, |drain, line, line_no| {
-        drain.add_line(line, line_no);
+    parse_reader(Cursor::new(text), config).expect("text in memory can always be read")
+}
+
+/// Like [`parse_parallel`], for the raw bytes of a log that may be larger than memory. They are
+/// decoded like [`decode`](crate::decode()) does.
+pub fn parse_reader(input: impl Read + Seek + Send, config: &Config) -> io::Result<Vec<Cluster>> {
+    let mut blocks = Blocks::new(input, config.chunk_lines);
+    let sample = Sample::read(&mut blocks)?;
+    parse_blocks(&mut blocks, &sample, config, |drain, block| {
+        let first_line = block.first_line;
+        for (i, line) in block.into_text().lines().enumerate() {
+            drain.add_line(line, first_line + i + 1);
+        }
     })
 }
 
-/// Where to look up the time of a line, and how to count it.
-#[derive(Clone, Copy)]
-pub(crate) struct Times<'a> {
-    pub timeline: &'a Timeline,
-    pub slots: &'a Slots,
-}
-
-/// Like [`parse_parallel`], with a [`Tally`] for every cluster. The timeline must come from the
-/// same lines.
-pub(crate) fn parse_timed(lines: &[&str], config: &Config, times: Times) -> Vec<Cluster> {
-    parse_chunks(lines, config, |drain, line, line_no| {
-        drain.add_timed_line(line, line_no, times);
-    })
-}
-
-fn parse_chunks(
-    lines: &[&str],
+/// Like [`parse_reader`], with a [`Tally`] for every cluster. The sample and the timeline must
+/// come from the same blocks.
+pub(crate) fn parse_timed<R: Read + Seek + Send>(
+    blocks: &mut Blocks<R>,
+    sample: &Sample,
     config: &Config,
-    add_line: impl Fn(&mut Drain, &str, usize) + Sync,
-) -> Vec<Cluster> {
-    let chunk = config.chunk_lines.max(1);
-    let header = Arc::new(Header::detect(lines, config.prefix_depth));
+    timeline: &Timeline,
+    slots: &Slots,
+) -> io::Result<Vec<Cluster>> {
+    parse_blocks(blocks, sample, config, |drain, block| {
+        let first_line = block.first_line;
+        let mut clock = timeline.clock(block.index);
+        for (i, line) in block.into_text().lines().enumerate() {
+            drain.add_timed_line(line, first_line + i + 1, clock.read(line), slots);
+        }
+    })
+}
 
-    let partials: Vec<Vec<Cluster>> = lines
-        .par_chunks(chunk)
-        .enumerate()
-        .map(|(ci, chunk_lines)| {
+fn parse_blocks<R: Read + Seek + Send>(
+    blocks: &mut Blocks<R>,
+    sample: &Sample,
+    config: &Config,
+    add_block: impl Fn(&mut Drain, Block) + Sync,
+) -> io::Result<Vec<Cluster>> {
+    let header = Arc::new(Header::detect(sample, config.prefix_depth));
+    let mut merged = Drain::with_header(config.clone(), header.clone());
+    blocks.each(
+        |block| {
             let mut drain = Drain::with_header(config.clone(), header.clone());
-            for (i, line) in chunk_lines.iter().enumerate() {
-                add_line(&mut drain, line, ci * chunk + i + 1);
-            }
+            add_block(&mut drain, block);
             drain.into_clusters()
-        })
-        .collect();
-
-    // Chunks arrive in file order, so earliest examples and line numbers win.
-    let mut merged = Drain::with_header(config.clone(), header);
-    for cluster in partials.into_iter().flatten() {
-        merged.add_cluster(cluster);
-    }
-    merged.into_clusters()
+        },
+        // Chunks arrive in file order, so earliest examples and line numbers win.
+        |clusters| {
+            for cluster in clusters {
+                merged.add_cluster(cluster);
+            }
+        },
+    )?;
+    Ok(merged.into_clusters())
 }
 
 #[cfg(test)]

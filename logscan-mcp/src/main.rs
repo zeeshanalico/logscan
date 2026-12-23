@@ -2,12 +2,12 @@
 //!
 //! Stdout carries the protocol, so nothing else may be printed there.
 
-use std::fs;
+use std::fs::{self, File};
 
 use anyhow::{bail, Context, Result};
 use logscan_core::{
-    compare, decode, examples_since, normalize_id, parse_parallel, render_comparison,
-    render_examples, render_text, summarize, summarize_with_times, Config, SummaryOptions,
+    compare, examples_since, normalize_id, parse_reader, render_comparison, render_examples,
+    render_text, summarize, summarize_with_times, Config, SummaryOptions,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -162,15 +162,16 @@ async fn run_blocking(
 
 fn run_summarize(args: &SummarizeArgs) -> Result<String> {
     let config = config_with(args.similarity)?;
-    let text = read_log(&args.file)?;
+    let log = open_log(&args.file)?;
     let opts = SummaryOptions {
         max_tokens: args.max_tokens,
         ..Default::default()
     };
+    let reading = || format!("reading {}", args.file);
     let summary = if args.times {
-        summarize_with_times(&text, &config, &opts)?
+        summarize_with_times(log, &config, &opts).with_context(reading)?
     } else {
-        summarize(&parse_parallel(&text, &config), &opts)
+        summarize(&parse_reader(log, &config).with_context(reading)?, &opts)
     };
     if args.json {
         return Ok(serde_json::to_string_pretty(&summary)?);
@@ -183,12 +184,13 @@ fn run_summarize(args: &SummarizeArgs) -> Result<String> {
 
 fn run_diff(args: &DiffArgs) -> Result<String> {
     let config = config_with(args.similarity)?;
-    let text = read_log(&args.file)?;
+    let log = open_log(&args.file)?;
     let opts = SummaryOptions {
         max_tokens: args.max_tokens,
         ..Default::default()
     };
-    let comparison = compare(&text, &args.since, &config, &opts)?;
+    let comparison = compare(log, &args.since, &config, &opts)
+        .with_context(|| format!("comparing {}", args.file))?;
     if args.json {
         return Ok(serde_json::to_string_pretty(&comparison)?);
     }
@@ -203,11 +205,13 @@ fn run_show(args: &ShowArgs) -> Result<String> {
         max_examples: args.count,
         ..config_with(args.similarity)?
     };
-    let text = read_log(&args.file)?;
+    let log = open_log(&args.file)?;
     let id = normalize_id(&args.id);
     let examples = match &args.since {
-        Some(since) => examples_since(&text, &id, since, &config)?,
-        None => parse_parallel(&text, &config)
+        Some(since) => examples_since(log, &id, since, &config)
+            .with_context(|| format!("comparing {}", args.file))?,
+        None => parse_reader(log, &config)
+            .with_context(|| format!("reading {}", args.file))?
             .iter()
             .find(|c| c.id() == id)
             .map(render_examples),
@@ -225,7 +229,7 @@ fn config_with(similarity: f64) -> Result<Config> {
     })
 }
 
-fn read_log(path: &str) -> Result<String> {
+fn open_log(path: &str) -> Result<File> {
     if path == "-" {
         bail!("stdin is not available over MCP; pass a file path");
     }
@@ -234,6 +238,5 @@ fn read_log(path: &str) -> Result<String> {
     if !meta.is_file() {
         bail!("{path} is not a regular file");
     }
-    let bytes = fs::read(path).with_context(|| format!("reading {path}"))?;
-    Ok(decode(bytes))
+    File::open(path).with_context(|| format!("reading {path}"))
 }

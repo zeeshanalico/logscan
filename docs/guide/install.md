@@ -58,7 +58,7 @@ The Linux programs run on any distribution.
 
 ```console
 $ logscan --version
-logscan 0.1.2
+logscan 0.2.0
 ```
 
 ## If you see a security warning

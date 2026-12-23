@@ -13,9 +13,11 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io::{self, Read, Seek};
+use std::sync::Arc;
 
-use rayon::prelude::*;
-
+use crate::blocks::{changed, Blocks};
+use crate::sample::Sample;
 use crate::stamp::{self, civil, with_year, Detail, Layout, Stamp, DAY, HOUR, MINUTE, SECOND};
 
 /// A layout must account for at least 1 in this many timestamps, or it is ignored.
@@ -24,6 +26,9 @@ const MIN_LAYOUT_SHARE: usize = 20;
 const MIN_STAMPED_SHARE: usize = 100;
 /// At most this many buckets in [`Timeline::buckets`].
 const MAX_BUCKETS: i64 = 12;
+/// A log that changes its offset more often than this mixes time zones, so which one it used at
+/// a given time has no answer.
+const MAX_OFFSET_RUNS: usize = 100_000;
 
 /// Why a log's times could not be used. The message is meant for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +41,36 @@ impl fmt::Display for TimeError {
 }
 
 impl std::error::Error for TimeError {}
+
+/// Why a log could not be analyzed.
+#[derive(Debug)]
+pub enum LogError {
+    Read(io::Error),
+    Time(TimeError),
+}
+
+impl fmt::Display for LogError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LogError::Read(e) => e.fmt(f),
+            LogError::Time(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LogError {}
+
+impl From<io::Error> for LogError {
+    fn from(e: io::Error) -> Self {
+        LogError::Read(e)
+    }
+}
+
+impl From<TimeError> for LogError {
+    fn from(e: TimeError) -> Self {
+        LogError::Time(e)
+    }
+}
 
 /// A point in time, with the wall clock that the log showed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,26 +94,22 @@ impl Moment {
     }
 }
 
-pub(crate) struct Timeline {
-    /// One per line.
-    moments: Vec<Moment>,
-    pub first: Moment,
-    pub last: Moment,
-    /// How much of the date is known.
-    detail: Detail,
+/// Reads the times of consecutive lines. A copy can go on from the same place.
+#[derive(Debug, Clone)]
+pub(crate) struct Clock {
+    /// Where timestamps are in this log. Others are ignored.
+    layouts: Arc<[Layout]>,
+    zone: Option<i16>,
+    /// The last timestamp, or a date to start from.
+    previous: Option<i64>,
+    current: Option<Moment>,
 }
 
-impl Timeline {
-    pub fn read(lines: &[&str]) -> Result<Self, TimeError> {
-        let mut found: Vec<Option<(Stamp, Layout)>> =
-            lines.par_iter().map(|line| stamp::find(line)).collect();
-
-        let mut layouts: HashMap<Layout, usize> = HashMap::new();
-        for (_, layout) in found.iter().flatten() {
-            *layouts.entry(*layout).or_default() += 1;
-        }
-        let total: usize = layouts.values().sum();
-        if total == 0 || total < lines.len() / MIN_STAMPED_SHARE {
+impl Clock {
+    /// Learn from a sample of the log where its timestamps are.
+    fn new(sample: &Sample) -> Result<(Self, Detail), TimeError> {
+        let found: Vec<(Stamp, Layout)> = sample.lines().filter_map(stamp::find).collect();
+        if found.is_empty() || found.len() < sample.len() / MIN_STAMPED_SHARE {
             return Err(TimeError(
                 "no timestamps found in this log. Formats such as 2026-12-04T14:02:11Z, \
                  2026-12-04 14:02:11,123, 04/Dec/2026:14:02:11 +0000, Dec 4 14:02:11 and \
@@ -86,55 +117,133 @@ impl Timeline {
                     .into(),
             ));
         }
-        for slot in &mut found {
-            if slot.is_some_and(|(_, layout)| layouts[&layout] * MIN_LAYOUT_SHARE < total) {
-                *slot = None;
-            }
+        let mut layouts: HashMap<Layout, usize> = HashMap::new();
+        for (_, layout) in &found {
+            *layouts.entry(*layout).or_default() += 1;
         }
+        layouts.retain(|_, n| *n * MIN_LAYOUT_SHARE >= found.len());
 
-        let stamps = || found.iter().flatten().map(|(stamp, _)| stamp);
-        let detail = stamps().map(|s| s.detail).max().unwrap_or(Detail::Time);
-        // A line that doesn't state its zone is taken to be in the zone that others state.
-        let zone = stamps().find_map(|s| s.offset);
-
-        let mut previous = stamps().find(|s| s.detail == Detail::Full).map(|s| s.wall);
-        let mut moments: Vec<Option<Moment>> = Vec::with_capacity(found.len());
-        let mut current = None;
-        for slot in &found {
-            if let Some((stamp, _)) = slot {
-                let wall = complete(*stamp, previous);
-                previous = Some(wall);
-                current = Some(Moment {
-                    wall,
-                    offset: stamp.offset.or(zone),
-                });
-            }
-            moments.push(current);
-        }
-        let start = moments.iter().flatten().next().copied();
-        let moments: Vec<Moment> = moments
-            .into_iter()
-            .filter_map(|moment| moment.or(start))
-            .collect();
-
-        let by_instant = |m: &&Moment| m.instant();
-        let (Some(&first), Some(&last)) = (
-            moments.iter().min_by_key(by_instant),
-            moments.iter().max_by_key(by_instant),
-        ) else {
-            unreachable!("there is at least one timestamp");
+        let stamps = || {
+            found
+                .iter()
+                .filter(|(_, layout)| layouts.contains_key(layout))
+                .map(|(stamp, _)| stamp)
         };
+        let clock = Clock {
+            layouts: layouts.keys().copied().collect(),
+            // A line that doesn't state its zone is taken to be in the zone that others state.
+            zone: stamps().find_map(|s| s.offset),
+            previous: stamps().find(|s| s.detail == Detail::Full).map(|s| s.wall),
+            current: None,
+        };
+        let detail = stamps().map(|s| s.detail).max().unwrap_or(Detail::Time);
+        Ok((clock, detail))
+    }
+
+    fn find(&self, line: &str) -> Option<Stamp> {
+        stamp::find(line)
+            .filter(|(_, layout)| self.layouts.contains(layout))
+            .map(|(stamp, _)| stamp)
+    }
+
+    fn advance(&mut self, stamp: Stamp) -> Moment {
+        let wall = complete(stamp, self.previous);
+        self.previous = Some(wall);
+        let moment = Moment {
+            wall,
+            offset: self.zone.map(|zone| stamp.offset.unwrap_or(zone)),
+        };
+        self.current = Some(moment);
+        moment
+    }
+
+    /// When the next line was written.
+    pub fn read(&mut self, line: &str) -> Moment {
+        if let Some(stamp) = self.find(line) {
+            self.advance(stamp);
+        }
+        self.current
+            .expect("a timeline's clocks start with a moment")
+    }
+}
+
+/// Consecutive timestamps with the same offset.
+struct OffsetRun {
+    offset: Option<i16>,
+    /// The latest time that the log's clock showed.
+    last_wall: i64,
+}
+
+pub(crate) struct Timeline {
+    /// How each block starts, so that they can be read independently of each other.
+    clocks: Vec<Clock>,
+    offsets: Vec<OffsetRun>,
+    pub first: Moment,
+    pub last: Moment,
+    /// How much of the date is known.
+    detail: Detail,
+}
+
+impl Timeline {
+    pub fn read<R: Read + Seek + Send>(
+        blocks: &mut Blocks<R>,
+        sample: &Sample,
+    ) -> Result<Self, LogError> {
+        let (mut clock, detail) = Clock::new(sample)?;
+        let finder = clock.clone();
+        let mut clocks: Vec<Clock> = Vec::new();
+        let mut offsets: Vec<OffsetRun> = Vec::new();
+        let mut start = None;
+        let mut span: Option<(Moment, Moment)> = None;
+        blocks.each(
+            |block| -> Vec<Stamp> {
+                let text = block.into_text();
+                text.lines().filter_map(|line| finder.find(line)).collect()
+            },
+            |stamps| {
+                clocks.push(clock.clone());
+                for stamp in stamps {
+                    let moment = clock.advance(stamp);
+                    start.get_or_insert(moment);
+                    let (first, last) = span.get_or_insert((moment, moment));
+                    if moment.instant() < first.instant() {
+                        *first = moment;
+                    }
+                    if moment.instant() >= last.instant() {
+                        *last = moment;
+                    }
+                    let run = offsets.last_mut().filter(|r| r.offset == moment.offset);
+                    if let Some(run) = run {
+                        run.last_wall = run.last_wall.max(moment.wall);
+                    } else if offsets.len() < MAX_OFFSET_RUNS {
+                        offsets.push(OffsetRun {
+                            offset: moment.offset,
+                            last_wall: moment.wall,
+                        });
+                    }
+                }
+            },
+        )?;
+
+        // The sample had timestamps, so the log has some too.
+        let (first, last) = span.ok_or_else(changed)?;
+        for clock in &mut clocks {
+            clock.current = clock.current.or(start);
+        }
         Ok(Timeline {
-            moments,
+            clocks,
+            offsets,
             first,
             last,
             detail,
         })
     }
 
-    /// When a line was written. `index` is 0-based.
-    pub fn moment(&self, index: usize) -> Moment {
-        self.moments[index]
+    /// Reads the times of the lines in one block.
+    pub fn clock(&self, block: usize) -> Clock {
+        // There are as many clocks as blocks, unless the log is changed while it is read.
+        let last = self.clocks.len() - 1;
+        self.clocks[block.min(last)].clone()
     }
 
     /// Find the point in the log that a person means by `typed`.
@@ -186,10 +295,14 @@ impl Timeline {
             .min_by_key(|t| ((low - t).max(t - high).max(0), -t))
             .expect("there is at least one candidate");
         let offset = self
-            .moments
+            .offsets
             .iter()
-            .find(|m| position(**m) >= target)
-            .unwrap_or(&self.last)
+            .map(|run| Moment {
+                wall: run.last_wall,
+                offset: run.offset,
+            })
+            .find(|last| position(*last) >= target)
+            .unwrap_or(self.last)
             .offset;
         let found = match stamp.offset {
             Some(_) => Moment::at(target, offset),
@@ -388,18 +501,31 @@ impl Tally {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
-    fn read(text: &str) -> Timeline {
-        Timeline::read(&text.lines().collect::<Vec<_>>()).unwrap()
+    fn try_read(text: &str, block_lines: usize) -> Result<Timeline, LogError> {
+        let mut blocks = Blocks::new(Cursor::new(text), block_lines);
+        Timeline::read(&mut blocks, &Sample::of(text))
     }
 
+    fn read(text: &str) -> Timeline {
+        try_read(text, 1_000).unwrap()
+    }
+
+    /// The time of every line, which must not depend on where blocks end.
     fn times(text: &str) -> Vec<String> {
-        let timeline = read(text);
-        timeline
-            .moments
-            .iter()
-            .map(|m| timeline.format(*m))
-            .collect()
+        let lines: Vec<&str> = text.lines().collect();
+        let [whole, parts] = [lines.len(), 2].map(|block_lines| {
+            let timeline = try_read(text, block_lines).unwrap();
+            let mut times = Vec::new();
+            for (i, block) in lines.chunks(block_lines).enumerate() {
+                let mut clock = timeline.clock(i);
+                times.extend(block.iter().map(|line| timeline.format(clock.read(line))));
+            }
+            times
+        });
+        assert_eq!(whole, parts);
+        whole
     }
 
     fn located(text: &str, typed: &str) -> String {
@@ -413,8 +539,12 @@ mod tests {
     #[test]
     fn lines_without_a_time_get_the_one_above() {
         assert_eq!(
-            times("starting\n2026-12-04 14:02:11 ERROR x\n  at y\n2026-12-04 14:02:12 up"),
+            times(
+                "starting\nup\nready\n2026-12-04 14:02:11 ERROR x\n  at y\n2026-12-04 14:02:12 up"
+            ),
             [
+                "2026-12-04 14:02:11",
+                "2026-12-04 14:02:11",
                 "2026-12-04 14:02:11",
                 "2026-12-04 14:02:11",
                 "2026-12-04 14:02:11",
@@ -452,8 +582,7 @@ mod tests {
     #[test]
     fn no_timestamps_is_an_error() {
         for text in ["", "INFO up\nINFO down\n"] {
-            let lines: Vec<&str> = text.lines().collect();
-            let error = Timeline::read(&lines).err().unwrap().to_string();
+            let error = try_read(text, 10).err().unwrap().to_string();
             assert!(error.starts_with("no timestamps found"), "{error}");
         }
     }

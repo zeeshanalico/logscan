@@ -1,16 +1,16 @@
-use std::fs;
-use std::io::{self, ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, ErrorKind, Read, Seek, Write};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use logscan_core::{
-    compare, decode, examples_since, normalize_id, parse, parse_parallel, render_comparison,
+    compare, decode, examples_since, normalize_id, parse, parse_reader, render_comparison,
     render_examples, render_text, summarize, summarize_with_times, Config, SummaryOptions,
 };
 
 mod generate;
+mod input;
 mod quote;
 
 // The static Linux downloads use musl, whose own allocator is very slow when many threads allocate.
@@ -47,7 +47,7 @@ enum Command {
         /// How similar lines must be to share a pattern (0.0-1.0)
         #[arg(long, default_value_t = 0.5)]
         similarity: f64,
-        /// Use one thread instead of all cores (for comparison)
+        /// Use one thread and load the whole log into memory (for comparison)
         #[arg(long, conflicts_with = "times")]
         sequential: bool,
         /// Print timing information to stderr
@@ -111,22 +111,27 @@ fn main() -> Result<()> {
             sequential,
             stats,
         } => {
-            let text = read_input(&file)?;
             let config = config_with(similarity)?;
-
+            let mut log = input::open(&file)?;
             let opts = SummaryOptions {
                 max_tokens,
                 ..Default::default()
             };
 
             let start = Instant::now();
+            let reading = || format!("reading {}", file.display());
             let summary = if times {
-                summarize_with_times(&text, &config, &opts)
+                summarize_with_times(&mut log, &config, &opts)
                     .with_context(|| format!("reading the times in {}", file.display()))?
             } else if sequential {
-                summarize(&parse(&text, &config), &opts)
+                let mut bytes = Vec::new();
+                log.read_to_end(&mut bytes).with_context(reading)?;
+                summarize(&parse(&decode(bytes), &config), &opts)
             } else {
-                summarize(&parse_parallel(&text, &config), &opts)
+                summarize(
+                    &parse_reader(&mut log, &config).with_context(reading)?,
+                    &opts,
+                )
             };
             let elapsed = start.elapsed();
 
@@ -140,7 +145,7 @@ fn main() -> Result<()> {
                 ))?;
             }
             if stats {
-                let mb = text.len() as f64 / 1_048_576.0;
+                let mb = log.stream_position()? as f64 / 1_048_576.0;
                 eprintln!(
                     "parsed {:.1} MB ({} lines, {} mode) in {:.2?} = {:.0} MB/s",
                     mb,
@@ -158,12 +163,13 @@ fn main() -> Result<()> {
             json,
             similarity,
         } => {
-            let text = read_input(&file)?;
+            let config = config_with(similarity)?;
+            let log = input::open(&file)?;
             let opts = SummaryOptions {
                 max_tokens,
                 ..Default::default()
             };
-            let comparison = compare(&text, &since, &config_with(similarity)?, &opts)
+            let comparison = compare(log, &since, &config, &opts)
                 .with_context(|| format!("comparing {}", file.display()))?;
             if json {
                 print_out(&format!("{}\n", serde_json::to_string_pretty(&comparison)?))?;
@@ -183,16 +189,17 @@ fn main() -> Result<()> {
             since,
             similarity,
         } => {
-            let text = read_input(&file)?;
             let config = Config {
                 max_examples: count,
                 ..config_with(similarity)?
             };
+            let log = input::open(&file)?;
             let id = normalize_id(&id);
             let examples = match since {
-                Some(since) => examples_since(&text, &id, &since, &config)
+                Some(since) => examples_since(log, &id, &since, &config)
                     .with_context(|| format!("comparing {}", file.display()))?,
-                None => parse_parallel(&text, &config)
+                None => parse_reader(log, &config)
+                    .with_context(|| format!("reading {}", file.display()))?
                     .iter()
                     .find(|c| c.id() == id)
                     .map(render_examples),
@@ -229,15 +236,4 @@ fn config_with(similarity: f64) -> Result<Config> {
         similarity,
         ..Config::default()
     })
-}
-
-fn read_input(path: &Path) -> Result<String> {
-    let bytes = if path.as_os_str() == "-" {
-        let mut buf = Vec::new();
-        io::stdin().read_to_end(&mut buf).context("reading stdin")?;
-        buf
-    } else {
-        fs::read(path).with_context(|| format!("reading {}", path.display()))?
-    };
-    Ok(decode(bytes))
 }
