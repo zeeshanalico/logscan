@@ -17,7 +17,7 @@ curl -O https://raw.githubusercontent.com/logpai/loghub/master/OpenSSH/OpenSSH_2
 
 ```console
 $ logscan summarize OpenSSH_2k.log
-2,000 lines -> 25 patterns (showing 25, ~1632 tokens)
+2,000 lines -> 26 patterns (showing 26, ~1708 tokens)
 
 Most frequent:
   [31bf8e40]         413x  20.6%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Received disconnect from <IP>: <NUM>: Bye Bye [preauth]
@@ -32,14 +32,15 @@ Most frequent:
   [bf780128]          45x   2.2%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: error: Received disconnect from <IP>: <NUM>: No more user authentication methods available. [preauth]
   [9ecc6d20]          34x   1.7%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Connection closed by <IP> [preauth]
   [e72fd266]          10x   0.5%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Did not receive identification string from <IP>
-  [985f684b]           8x   0.4%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: PAM <NUM> more authentication <*> logname= uid=<NUM> euid=<NUM> tty=ssh ruser= rhost=<IP>
   [71d3e949]           7x   0.3%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: PAM service(sshd) ignoring max retries; <NUM> > <NUM>
   [838a516a]           7x   0.3%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Received disconnect from <IP>: <NUM>: Closed due to user request. [preauth]
+  [2bd84091]           6x   0.3%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: PAM <NUM> more authentication failures; logname= uid=<NUM> euid=<NUM> tty=ssh ruser= rhost=<IP>
   [c0229f62]           4x   0.2%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Failed none for invalid user <*> from <IP> port <NUM> <ID>
   [d3b6cc12]           3x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Disconnecting: Too many authentication failures for <*> [preauth]
   [367e954c]           2x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: message repeated <NUM> times: [ Failed password for root from <IP> port <NUM> <ID>]
   [ce18c098]           2x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: PAM <NUM> more authentication failures; logname= uid=<NUM> euid=<NUM> tty=ssh ruser= <*> user=root
   [8c5d65c2]           2x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: error: Received disconnect from <IP>: <NUM>: com.jcraft.jsch.JSchException: Auth fail [preauth]
+  [6f5f089c]           2x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: PAM <NUM> more authentication failure; logname= uid=<NUM> euid=<NUM> tty=ssh ruser= rhost=<IP>
 
 Rare (possible anomalies):
   [30c77439]           1x  first at line 1,869  !! Dec 10 11:03:53 LabSZ sshd[25457]: fatal: Write failed: Connection reset by peer [preauth]
@@ -110,7 +111,7 @@ $ logscan summarize OpenSSH_2k.log --similarity 0.9 --max-tokens 8000 | grep 'Fa
   [79428aa8]           2x   0.1%  !! <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Failed password for mysql from <IP> port <NUM> <ID>
 ```
 
-Almost all attempts were for `root`. The summary has 128 patterns now instead of 25, so it also needs a larger `--max-tokens`. Use a high value only for a question like this one.
+Almost all attempts were for `root`. The summary has 129 patterns now instead of 26, so it also needs a larger `--max-tokens`. Use a high value only for a question like this one.
 
 Use the same `--similarity` with `show` afterwards, because the patterns and their ids depend on it.
 
