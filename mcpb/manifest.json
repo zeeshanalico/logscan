@@ -3,7 +3,7 @@
   "name": "logscan",
   "display_name": "logscan",
   "version": "0.0.0",
-  "description": "Summarize huge log files into a few patterns, keeping rare errors visible.",
+  "description": "Summarize huge log files into a few patterns, rare errors first.",
   "author": { "name": "zeeshanalico", "url": "https://github.com/zeeshanalico" },
   "repository": { "type": "git", "url": "https://github.com/zeeshanalico/logscan" },
   "homepage": "https://github.com/zeeshanalico/logscan",

@@ -5,15 +5,22 @@
 //!
 //! 1. Up to half the budget goes to the **most frequent** patterns (what the system
 //!    normally does).
-//! 2. The rest goes to **rare** patterns, error-looking ones first, each with one raw
-//!    example line. Rare lines are where incidents hide.
-//! 3. Any budget left over goes back to frequent patterns.
+//! 2. The rest goes to patterns that look like errors, **rare** ones first.
+//! 3. Then come the other rare patterns. Rare ones are printed with a raw example line, or as
+//!    just that line if there is only one.
+//! 4. Any budget left over goes back to frequent patterns.
+//!
+//! Rare lines are where incidents hide, but there can be more of them than fit. The summary
+//! says how many patterns it left out.
 //!
 //! Token cost is estimated as characters / 4, a common rule of thumb for English text.
+
+use std::cmp::Reverse;
 
 use serde::Serialize;
 
 use crate::drain::{parse_timed, Cluster, Config, Times};
+use crate::json::is_json;
 use crate::stamp::SECOND;
 use crate::timeline::{Slots, TimeError, Timeline};
 
@@ -30,22 +37,75 @@ const ERROR_WORDS: &[&str] = &[
     "abort",
 ];
 
+/// Kept apart from other lines, but not flagged as an error.
+const WARNING_WORD: &str = "warn";
+
+/// `PREFIX[n][b]` has bit i set if byte n of word i is the letter `b`, in either case. Bit 15
+/// stands for `WARNING_WORD`.
+const PREFIX: [[u16; 256]; 3] = {
+    let mut table = [[0; 256]; 3];
+    let mut i = 0;
+    while i <= ERROR_WORDS.len() {
+        let (word, bit) = if i < ERROR_WORDS.len() {
+            (ERROR_WORDS[i].as_bytes(), 1 << i)
+        } else {
+            (WARNING_WORD.as_bytes(), 1 << 15)
+        };
+        let mut n = 0;
+        while n < 3 {
+            table[n][word[n] as usize] |= bit;
+            table[n][word[n].to_ascii_uppercase() as usize] |= bit;
+            n += 1;
+        }
+        i += 1;
+    }
+    table
+};
+
+/// What a line's words say about how bad it is.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Severity {
+    /// It contains one of `ERROR_WORDS`, in any case.
+    pub flagged: bool,
+    /// It contains `WARNING_WORD`, in any case.
+    pub warning: bool,
+}
+
+impl Severity {
+    /// This runs on every line, so it looks up three letters at a time before comparing words.
+    pub fn of(text: &str) -> Self {
+        static TABLE: [[u16; 256]; 3] = PREFIX;
+        let bytes = text.as_bytes();
+        let has = |i: usize, word: &str| {
+            bytes[i..]
+                .get(..word.len())
+                .is_some_and(|b| b.eq_ignore_ascii_case(word.as_bytes()))
+        };
+        let mut found = Severity::default();
+        for (i, w) in bytes.windows(3).enumerate() {
+            let words = TABLE[0][w[0] as usize] & TABLE[1][w[1] as usize] & TABLE[2][w[2] as usize];
+            if words == 0 {
+                continue;
+            }
+            found.warning |= has(i, WARNING_WORD);
+            found.flagged = found.flagged || ERROR_WORDS.iter().any(|word| has(i, word));
+        }
+        found
+    }
+}
+
 /// Does the text contain one of `ERROR_WORDS`, in any case?
 pub(crate) fn looks_like_error(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    (0..bytes.len()).any(|i| {
-        ERROR_WORDS.iter().any(|w| {
-            bytes[i..]
-                .get(..w.len())
-                .is_some_and(|b| b.eq_ignore_ascii_case(w.as_bytes()))
-        })
-    })
+    Severity::of(s).flagged
 }
+
+/// Longest template and example to print, in characters.
+pub(crate) const MAX_CHARS: usize = 200;
 
 #[derive(Debug, Clone)]
 pub struct SummaryOptions {
     pub max_tokens: usize,
-    /// Patterns below this share of all lines (in percent) count as rare.
+    /// Patterns below this share of all lines (in percent) count as rare. So does a single line.
     pub rare_percent: f64,
 }
 
@@ -65,13 +125,17 @@ pub struct Pattern {
     pub count: u64,
     pub percent: f64,
     pub first_line: usize,
-    /// Template contains an error-like word (error, panic, timeout, ...).
+    /// The lines contain an error-like word (error, panic, timeout, ...).
     pub flagged: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
     /// Set by [`summarize_with_times`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub times: Option<PatternTimes>,
+    /// The pattern has one line, and it is plain text, so it says all that the template does. The
+    /// template of a JSON line is much easier to read than the line.
+    #[serde(skip)]
+    one_text_line: bool,
 }
 
 /// When the lines of one pattern were written.
@@ -104,6 +168,13 @@ pub struct Summary {
     /// Set by [`summarize_with_times`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub times: Option<LogTimes>,
+}
+
+impl Pattern {
+    /// The line to print instead of the template and an example.
+    fn only_line(&self) -> Option<&str> {
+        self.example.as_deref().filter(|_| self.one_text_line)
+    }
 }
 
 pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
@@ -154,27 +225,23 @@ pub fn summarize_with_times(
 fn pick(patterns: Vec<Pattern>, times: Option<LogTimes>, opts: &SummaryOptions) -> Summary {
     let total = patterns.iter().map(|p| p.count).sum();
     let n = patterns.len();
+    let is_rare = |i: usize| patterns[i].percent < opts.rare_percent || patterns[i].count == 1;
 
     let mut by_count: Vec<usize> = (0..n).collect();
     by_count.sort_by(|&a, &b| patterns[b].count.cmp(&patterns[a].count));
 
-    let mut rare_order: Vec<usize> = (0..n)
-        .filter(|&i| patterns[i].percent < opts.rare_percent)
-        .collect();
-    rare_order.sort_by_key(|&i| {
-        (
-            !patterns[i].flagged,
-            patterns[i].count,
-            patterns[i].first_line,
-        )
-    });
+    let mut rare_order: Vec<usize> = (0..n).filter(|&i| is_rare(i)).collect();
+    rare_order.sort_by_key(|&i| (patterns[i].count, patterns[i].first_line));
+    let (rare_errors, other_rare): (Vec<usize>, Vec<usize>) =
+        rare_order.into_iter().partition(|&i| patterns[i].flagged);
 
     // The first pass must skip rare patterns, or they would be listed as frequent and
     // lose their example line.
-    let common_order: Vec<usize> = by_count
+    let common_order: Vec<usize> = by_count.iter().copied().filter(|&i| !is_rare(i)).collect();
+    let common_errors: Vec<usize> = common_order
         .iter()
         .copied()
-        .filter(|&i| patterns[i].percent >= opts.rare_percent)
+        .filter(|&i| patterns[i].flagged)
         .collect();
 
     let header_cost = if times.is_some() { 75 } else { 40 };
@@ -193,7 +260,23 @@ fn pick(patterns: Vec<Pattern>, times: Option<LogTimes>, opts: &SummaryOptions) 
         budget / 2,
     );
     fill(
-        &rare_order,
+        &rare_errors,
+        |i| cost(&patterns[i], true),
+        &mut used,
+        &mut rare_idx,
+        &mut spent,
+        budget,
+    );
+    fill(
+        &common_errors,
+        |i| cost(&patterns[i], false),
+        &mut used,
+        &mut frequent_idx,
+        &mut spent,
+        budget,
+    );
+    fill(
+        &other_rare,
         |i| cost(&patterns[i], true),
         &mut used,
         &mut rare_idx,
@@ -209,6 +292,7 @@ fn pick(patterns: Vec<Pattern>, times: Option<LogTimes>, opts: &SummaryOptions) 
         budget,
     );
 
+    frequent_idx.sort_by_key(|&i| (Reverse(patterns[i].count), patterns[i].first_line));
     let frequent: Vec<Pattern> = frequent_idx
         .iter()
         .map(|&i| Pattern {
@@ -234,7 +318,7 @@ fn to_pattern(c: &Cluster, total: u64) -> Pattern {
     let template = c.template_string();
     Pattern {
         id: c.id(),
-        flagged: looks_like_error(&template),
+        flagged: c.flagged,
         percent: if total == 0 {
             0.0
         } else {
@@ -242,16 +326,19 @@ fn to_pattern(c: &Cluster, total: u64) -> Pattern {
         },
         count: c.count,
         first_line: c.first_line,
-        example: c.examples.first().map(|e| truncate(e, 200)),
-        template,
+        example: c.examples.first().map(|e| truncate(e, MAX_CHARS)),
+        template: truncate(&template, MAX_CHARS),
         times: None,
+        one_text_line: c.count == 1 && c.examples.iter().all(|e| !is_json(e)),
     }
 }
 
 fn cost(p: &Pattern, with_example: bool) -> usize {
-    let mut chars = p.template.len() + 30; // id, count, percent, padding
-    if with_example {
-        chars += p.example.as_ref().map_or(0, |e| e.len() + 10);
+    let mut chars = 30; // id, count, percent, padding
+    match (p.only_line(), &p.example) {
+        (Some(line), _) if with_example => chars += line.len(),
+        (None, Some(example)) if with_example => chars += p.template.len() + example.len() + 10,
+        _ => chars += p.template.len(),
     }
     if let Some(t) = &p.times {
         chars += t.first.len() + t.last.len() + 10;
@@ -371,10 +458,10 @@ pub fn render_text(s: &Summary) -> String {
                 group_digits(p.count),
                 group_digits(p.first_line as u64),
                 if p.flagged { "!! " } else { "" },
-                p.template
+                p.only_line().unwrap_or(&p.template)
             );
             write_times(&mut out, p);
-            if let Some(ex) = &p.example {
+            if let Some(ex) = p.example.as_ref().filter(|_| p.only_line().is_none()) {
                 let _ = writeln!(out, "      e.g. {ex}");
             }
         }
@@ -500,12 +587,44 @@ mod tests {
             );
 
             assert_eq!(s.frequent.len(), 1, "max_tokens={max_tokens}");
-            assert_eq!(s.rare.len(), 1, "max_tokens={max_tokens}");
-            assert!(s.rare[0].template.contains("FATAL"));
-            assert!(s.rare[0].example.is_some());
-            assert_eq!(s.omitted_patterns, 1);
+            assert_eq!(s.rare.len(), 2, "max_tokens={max_tokens}");
+            assert!(s.rare[0].template.ends_with('…'));
+            assert!(s.rare[1].template.contains("FATAL"));
+            assert!(s.rare[1].example.is_some());
+            assert_eq!(s.omitted_patterns, 0);
             assert!(s.estimated_tokens <= max_tokens);
         }
+    }
+
+    #[test]
+    fn a_single_line_is_printed_once_and_is_rare_in_a_small_log_too() {
+        let text = "INFO job 1 done\n".repeat(20) + "INFO disk /dev/sda1 is 91% full\n";
+        let s = summarize(
+            &parse(&text, &Config::default()),
+            &SummaryOptions::default(),
+        );
+        assert_eq!((s.frequent.len(), s.rare.len()), (1, 1));
+        let out = render_text(&s);
+        assert!(out.contains("INFO disk /dev/sda1 is 91% full"), "{out}");
+        assert!(!out.contains("e.g."), "{out}");
+    }
+
+    #[test]
+    fn frequent_errors_come_before_rare_routine_lines() {
+        let mut text = "INFO heartbeat ok\n".repeat(5_000);
+        text += &"ERROR payment service unreachable\n".repeat(50);
+        for word in ["alpha", "beta", "gamma", "delta", "omega", "sigma"] {
+            text += &format!("INFO {word} loaded its {word} plugins from the {word} directory\n");
+        }
+        let s = summarize(
+            &parse(&text, &Config::default()),
+            &SummaryOptions {
+                max_tokens: 75,
+                ..Default::default()
+            },
+        );
+        assert!(s.omitted_patterns > 0);
+        assert!(s.frequent.iter().any(|p| p.flagged), "{s:?}");
     }
 
     #[test]
@@ -522,6 +641,25 @@ mod tests {
             render_examples(&clusters[0]),
             format!("[{id}] 2x  INFO job <NUM> done\nfirst seen at line 1\n\n  INFO job 1 done\n  INFO job 2 done\n")
         );
+    }
+
+    #[test]
+    fn severity_is_found_anywhere_in_any_case() {
+        for word in ERROR_WORDS {
+            for text in [
+                word.to_string(),
+                format!("é{}s", word.to_uppercase()),
+                format!("x {word}"),
+            ] {
+                let found = Severity::of(&text);
+                assert!(found.flagged && !found.warning, "{text}");
+            }
+            assert!(!Severity::of(&word[..word.len() - 1]).flagged);
+        }
+        let both = Severity::of("[Warning] retry FAILED");
+        assert!(both.flagged && both.warning);
+        let none = Severity::of("INFO all good");
+        assert!(!none.flagged && !none.warning);
     }
 
     #[test]
@@ -612,6 +750,42 @@ mod tests {
             let counts = &p.times.as_ref().unwrap().counts;
             assert_eq!(counts.iter().sum::<u64>(), p.count);
         }
+    }
+
+    #[test]
+    fn times_survive_merging_the_variants_of_a_short_message() {
+        // More kinds of `link <word>` than are kept apart, found one by one and in other chunks.
+        let words = "up down idle busy lost gone slow fast open shut".split(' ');
+        let text: String = words
+            .cycle()
+            .take(40)
+            .enumerate()
+            .map(|(i, word)| format!("2026-12-04 08:{i:02}:00 INFO link {word}\n"))
+            .collect();
+        for chunk_lines in [7, 1_000] {
+            let config = Config {
+                chunk_lines,
+                ..Config::default()
+            };
+            let s = summarize_with_times(&text, &config, &SummaryOptions::default()).unwrap();
+            assert_eq!(s.total_patterns, 1);
+            let p = &s.frequent[0];
+            let times = p.times.as_ref().unwrap();
+            assert_eq!((p.count, times.counts.iter().sum::<u64>()), (40, 40));
+            assert_eq!(times.first, "2026-12-04 08:00:00");
+            assert_eq!(times.last, "2026-12-04 08:39:00");
+        }
+    }
+
+    #[test]
+    fn a_single_json_line_behind_a_prefix_keeps_its_template() {
+        let line = r#"web_1  | {"level":"error","msg":"disk full","id":7}"#;
+        let text = render_text(&summarize(
+            &crate::parse(line, &Config::default()),
+            &SummaryOptions::default(),
+        ));
+        assert!(text.contains("error disk full\n"), "{text}");
+        assert!(text.contains(&format!("e.g. {line}")), "{text}");
     }
 
     #[test]

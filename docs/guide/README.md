@@ -1,25 +1,24 @@
 # logscan user guide: analyze large log files from the command line
 
-logscan is a free command-line tool that analyzes large log files by grouping similar lines into patterns. It turns a log of a million lines into a short summary that you, or an AI agent such as Claude, can read in one go. Rare lines and errors are listed separately, so they don't get lost in the routine ones.
+logscan is a free command-line tool that analyzes large log files by grouping similar lines into patterns. It turns a log of a million lines into a short summary that you, or an AI agent such as Claude, can read in one go. Rare lines are listed separately, those that look like errors first, and the summary says how many patterns it left out.
 
 This is the whole summary of a 1,000,000-line, 65 MB log:
 
 ```console
 $ logscan summarize app.log
-1,000,000 lines -> 9 patterns (showing 9, ~310 tokens)
+1,000,000 lines -> 9 patterns (showing 9, ~287 tokens)
 
 Most frequent:
   [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
   [fac50b21]      99,799x  10.0%  <ID>:<NUM>:<NUM> INFO http POST /api/orders <NUM> <NUM> user_id=<NUM>
-  [b67d3590]      79,152x   7.9%  <ID>:<NUM>:<NUM> DEBUG cache hit <*>
+  [8acb9af1]      79,152x   7.9%  <ID>:<NUM>:<NUM> DEBUG cache hit key=session:<HEX>
   [dd2ca0fc]      49,659x   5.0%  <ID>:<NUM>:<NUM> INFO worker job <NUM> completed in <NUM>
   [2c7dacec]      39,913x   4.0%  <ID>:<NUM>:<NUM> WARN http GET /api/search <NUM> rate limited ip=<IP>
   [1523cc92]      29,982x   3.0%  <ID>:<NUM>:<NUM> INFO db pool stats active=<NUM> idle=<NUM>
   [31d6dd9b]       6,659x   0.7%  !! <ID>:<NUM>:<NUM> ERROR db query timeout after <NUM> on pool <ID>
 
 Rare (possible anomalies):
-  [6edb4516]           1x  first at line 333,334  !! <ID>:<NUM>:<NUM> ERROR auth failed to refresh token: connection refused (upstream=<IP>:<NUM>)
-      e.g. 2026-12-04T14:38:53.331Z ERROR auth failed to refresh token: connection refused (upstream=10.0.4.17:8443)
+  [6edb4516]           1x  first at line 333,334  !! 2026-12-04T14:38:53.331Z ERROR auth failed to refresh token: connection refused (upstream=10.0.4.17:8443)
   [fd02fdbe]           3x  first at line 609,836  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
       e.g. 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
 

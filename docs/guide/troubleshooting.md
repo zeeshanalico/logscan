@@ -17,8 +17,8 @@ Check `cargo --version`. logscan needs Rust 1.89 or newer. An older version stop
 ## `no pattern with id ...`
 
 ```console
-$ logscan show OpenSSH_2k.log 3c190f55
-Error: no pattern with id 3c190f55; run `logscan summarize` to list ids
+$ logscan show OpenSSH_2k.log 31bf8e40
+Error: no pattern with id 31bf8e40; run `logscan summarize` to list ids
 ```
 
 This id came from `summarize --similarity 0.7`, and `show` was run without it. Use the same `--similarity` in both commands.
@@ -51,25 +51,14 @@ There are two likely reasons:
 
 ## There is no "Rare" section
 
-A pattern counts as rare when it makes up less than 0.1% of the log. In a log of 1,000 lines or fewer, even a single line is more than that, so every pattern is listed under "Most frequent". Look for `!!` and for low counts at the end of the list.
+A pattern counts as rare when it makes up less than 0.1% of the log or has only one line. A small log may have none. Look for `!!` and for low counts at the end of "Most frequent".
 
 ## The same message appears several times
 
-logscan ignores the start of a line only if more than half of the lines share it. Lines that start with a different weekday, month or server name are still compared from their first word, so the same message can get one pattern for each. This happens with Apache's `[Sun Dec 04 ...]`. Cut the date off first. This is the Apache log from the [options page](options.md#choosing-a-similarity), which goes from 12 patterns to 6:
+logscan ignores the start of a line if most lines share it. Dates, levels, threads in square brackets and server names before a `name:` may vary. Other fields that change from line to line, such as a program or component name, are compared like the message, so the same message can get one pattern for each. Cut such a field off first. For example, if it is the third word:
 
-```console
-$ sed -E 's/^\[[^]]*\] //' Apache_2k.log | logscan summarize -
-2,000 lines -> 6 patterns (showing 6, ~167 tokens)
-
-Most frequent:
-  [5d578a2a]         836x  41.8%  [notice] <ID>() Found child <NUM> in scoreboard slot <NUM>
-  [ca3849f9]         569x  28.4%  [notice] workerEnv.init() ok /etc/httpd/conf/<ID>
-  [81b1b6b8]         539x  26.9%  !! [error] mod_jk child workerEnv in error state <NUM>
-  [77815213]          32x   1.6%  !! [error] [client <IP>] Directory index forbidden by rule: /var/www/html/
-  [b53cb256]          12x   0.6%  !! [error] <ID>() Can't find child <NUM> in scoreboard
-  [99d29921]          12x   0.6%  !! [error] mod_jk child init <NUM> <NUM>
-
-Drill down: logscan show - <id>
+```bash
+cut -d' ' -f1,2,4- app.log | logscan summarize -
 ```
 
 ## Stack traces are split up

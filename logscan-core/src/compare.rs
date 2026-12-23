@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::drain::{parse_timed, Cluster, Config, Times};
 use crate::stamp::SECOND;
-use crate::summary::{duration, fill, group_digits, looks_like_error, truncate, SummaryOptions};
+use crate::summary::{duration, fill, group_digits, truncate, SummaryOptions, MAX_CHARS};
 use crate::timeline::{Moment, Slots, TimeError, Timeline};
 
 /// A pattern must have at least this many lines since then to count as more common.
@@ -38,7 +38,7 @@ pub struct Period {
 pub struct Change {
     pub id: String,
     pub template: String,
-    /// Template contains an error-like word (error, panic, timeout, ...).
+    /// The lines contain an error-like word (error, panic, timeout, ...).
     pub flagged: bool,
     /// Lines before the given time, and since then.
     pub before: u64,
@@ -96,11 +96,10 @@ pub fn compare(
         if after == 0 || !(is_new || is_more_common(before, after, length_ratio)) {
             continue;
         }
-        let template = c.template_string();
         let change = Change {
             id: c.id(),
-            flagged: looks_like_error(&template),
-            template,
+            flagged: c.flagged,
+            template: truncate(&c.template_string(), MAX_CHARS),
             before,
             after,
             ratio: (!is_new).then(|| after as f64 / (before as f64 * length_ratio)),
@@ -110,7 +109,7 @@ pub fn compare(
                 .map(|t| timeline.format(t.first))
                 .unwrap_or_default(),
             first_line: c.first_line,
-            example: c.examples.first().map(|e| truncate(e, 200)),
+            example: c.examples.first().map(|e| truncate(e, MAX_CHARS)),
         };
         if is_new {
             new.push(change);
