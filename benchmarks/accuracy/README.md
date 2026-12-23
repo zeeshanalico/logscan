@@ -1,6 +1,6 @@
 # How accurate is logscan?
 
-Three measurements of logscan **0.1.1**, as published on crates.io, with its default settings:
+Three measurements of logscan **0.3.0**, as published on crates.io, with its default settings:
 
 1. **Grouping:** does it group lines the way a person would?
 2. **Finding errors:** when an error is hidden in a real log, does it show up in the summary?
@@ -8,19 +8,26 @@ Three measurements of logscan **0.1.1**, as published on crates.io, with its def
 
 The logs are the 16 samples of [Loghub](https://github.com/logpai/loghub), 2,000 lines each, from
 real servers, supercomputers, phones and desktop programs. People have labelled every line with
-its type. logscan was not changed or tuned for this.
+its type.
+
+**These logs are no longer unseen.** Version 0.1.1 was measured before anyone had tuned logscan on
+them. The results showed what to improve, and some of the changes since then were tried out on these
+same logs. So the gains over 0.1.1 may be smaller on other logs. To check the error finding, we wrote
+a second list of messages after those changes. It gives the same picture.
 
 ## Results in short
 
-- **Grouping: 0.44 on whole lines, 0.78 on messages alone.** This is the share of lines put in
-  exactly the right group. Published parsers are measured on messages alone, after being told each
-  log's format. There, Drain scores 0.70 with one setting for all logs and 0.87 when tuned for each.
-- **Finding errors, default budget: 90% of hidden errors were shown if they contain a word such as
-  "error" or "failed", and 64% if they don't.** With a budget of 500 tokens it is 75% and 18%.
+- **Grouping: 0.72 on whole lines (0.44 in 0.1.1), 0.80 on messages alone (0.78).** This is the share
+  of lines put in exactly the right group. Published parsers are measured on messages alone, after
+  being told each log's format. There, Drain scores 0.70 with one setting for all logs and 0.87 when
+  tuned for each.
+- **Finding errors, default budget: 99% of hidden errors were shown if they contain a word such as
+  "error" or "failed" (90% in 0.1.1), and 74% if they don't (64%).** With a budget of 800 tokens it is
+  83% and 17%.
 - **Rare lines are not always kept.** Of the 602 types that occur only once in these logs, the
-  default summary showed 132 (22%). 95 were mixed into a pattern with other lines, and 375 were
-  left out because they didn't fit. A budget of 8,000 tokens showed 326 (54%).
-- **Compression: 22 to 104 times smaller, typically 37,** for these 2,000-line logs. Because the
+  default summary showed 231 (38%, was 22%). 61 were mixed into a pattern with other lines, and 310
+  were left out because they didn't fit. A budget of 12,800 tokens showed 437 (73%).
+- **Compression: 22 to 192 times smaller, typically 38,** for these 2,000-line logs. Because the
   budget caps the size of a summary, this grows with the size of the log.
 
 ## 1. Grouping
@@ -29,25 +36,25 @@ The metric is *grouping accuracy*, which papers on log parsing report ([Zhu et a
 2019](https://arxiv.org/abs/1811.03509)). A line counts as right only if its group holds all the
 lines of its labelled type and no others. One stray line makes the whole group wrong.
 
-| Log | Labelled types | logscan patterns | logscan, whole lines | logscan, message only | Drain, untuned | Drain, tuned |
-|---|---|---|---|---|---|---|
-| Android | 166 | 106 | 0.491 | 0.807 | 0.570 | 0.911 |
-| Apache | 6 | 12 | 0.000 | 1.000 | 1.000 | 1.000 |
-| BGL | 120 | 84 | 0.811 | 0.857 | 0.963 | 0.963 |
-| HDFS | 14 | 16 | 0.998 | 0.998 | 0.998 | 0.998 |
-| HPC | 46 | 35 | 0.204 | 0.900 | 0.741 | 0.887 |
-| Hadoop | 114 | 98 | 0.030 | 0.964 | 0.948 | 0.948 |
-| HealthApp | 75 | 74 | 0.983 | 0.983 | 0.576 | 0.780 |
-| Linux | 118 | 94 | 0.058 | 0.693 | 0.232 | 0.690 |
-| Mac | 341 | 377 | 0.204 | 0.727 | 0.735 | 0.786 |
-| OpenSSH | 27 | 24 | 0.787 | 0.787 | 0.718 | 0.787 |
-| OpenStack | 43 | 33 | 0.242 | 0.321 | 0.331 | 0.733 |
-| Proxifier | 8 | 102 | 0.000 | 0.000 | 0.025 | 0.526 |
-| Spark | 36 | 33 | 0.922 | 0.924 | 0.922 | 0.920 |
-| Thunderbird | 149 | 149 | 0.654 | 0.953 | 0.955 | 0.955 |
-| Windows | 50 | 45 | 0.571 | 0.571 | 0.568 | 0.997 |
-| Zookeeper | 50 | 62 | 0.035 | 0.967 | 0.967 | 0.967 |
-| **Mean** | | | **0.437** | **0.778** | **0.703** | **0.865** |
+| Log | Labelled types | logscan patterns | logscan, whole lines | in 0.1.1 | logscan, message only | in 0.1.1 | Drain, untuned | Drain, tuned |
+|---|---|---|---|---|---|---|---|---|
+| Android | 166 | 151 | 0.845 | 0.491 | 0.814 | 0.807 | 0.570 | 0.911 |
+| Apache | 6 | 6 | 1.000 | 0.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| BGL | 120 | 121 | 0.845 | 0.811 | 0.868 | 0.857 | 0.963 | 0.963 |
+| HDFS | 14 | 16 | 0.998 | 0.998 | 0.998 | 0.998 | 0.998 | 0.998 |
+| HPC | 46 | 39 | 0.425 | 0.204 | 0.905 | 0.900 | 0.741 | 0.887 |
+| Hadoop | 114 | 102 | 0.963 | 0.030 | 0.965 | 0.964 | 0.948 | 0.948 |
+| HealthApp | 75 | 75 | 1.000 | 0.983 | 1.000 | 0.983 | 0.576 | 0.780 |
+| Linux | 118 | 89 | 0.614 | 0.058 | 0.693 | 0.693 | 0.232 | 0.690 |
+| Mac | 341 | 301 | 0.668 | 0.204 | 0.766 | 0.727 | 0.735 | 0.786 |
+| OpenSSH | 27 | 24 | 0.787 | 0.787 | 0.787 | 0.787 | 0.718 | 0.787 |
+| OpenStack | 43 | 33 | 0.242 | 0.242 | 0.427 | 0.321 | 0.331 | 0.733 |
+| Proxifier | 8 | 102 | 0.000 | 0.000 | 0.000 | 0.000 | 0.025 | 0.526 |
+| Spark | 36 | 33 | 0.922 | 0.922 | 0.924 | 0.924 | 0.922 | 0.920 |
+| Thunderbird | 149 | 150 | 0.655 | 0.654 | 0.961 | 0.953 | 0.955 | 0.955 |
+| Windows | 50 | 47 | 0.574 | 0.571 | 0.696 | 0.571 | 0.568 | 0.997 |
+| Zookeeper | 50 | 51 | 0.967 | 0.035 | 0.967 | 0.967 | 0.967 | 0.967 |
+| **Mean** | | | **0.719** | 0.437 | **0.798** | 0.778 | **0.703** | **0.865** |
 
 - **Whole lines** is what users get: the log goes in as it is.
 - **Message only** is the fair comparison with published parsers, because they are told each log's
@@ -57,17 +64,18 @@ lines of its labelled type and no others. One stray line makes the whole group w
   [their published results](https://github.com/logpai/logparser/tree/main/logparser/Drain#benchmark)
   exactly. *Untuned* uses the same settings for every log.
 
-The gap between the two logscan columns comes from the start of the line. Usually the same message
-is split over several patterns:
+Most of the gain on whole lines is from the start of the line: in 0.1.1, times such as
+`18:01:47,978` and names of days and months split one message over several patterns. What still goes
+wrong:
 
-- **Times such as `18:01:47,978`** (Hadoop, Zookeeper, and the default of Python's `logging`):
-  `47,978` is read as one number, but `07,978` as two. So the same message gets two patterns.
-- **Names of days and months** (Apache, Linux): `Sun` and `Mon`, or `Jun` and `Jul`, give two patterns.
-- **Hosts, threads and program names** (Mac, Hadoop, Proxifier) do the same.
+- **Names that take many values** split a message. Proxifier's lines start with a program name such as
+  `chrome.exe`, so its 8 types become 102 patterns and it scores 0.
+- **Messages that differ in one word** are merged. In OpenStack, `VM Started`, `VM Paused` and
+  `VM Resumed` share the pattern `VM <*>`. In HPC, so do the states of a partition.
 
 `results/grouping.csv` also has the F1 score of group accuracy, which counts every group once
-however many lines it has. Its means are 0.572 for whole lines and 0.803 for messages only, against
-0.730 and 0.749 for untuned and tuned Drain.
+however many lines it has. Its means are 0.762 for whole lines and 0.831 for messages only (0.572 and
+0.803 in 0.1.1), against 0.730 and 0.749 for untuned and tuned Drain.
 
 ## 2. Finding errors
 
@@ -85,88 +93,100 @@ before running anything, and dropped none. Twelve contain one of the words that 
 `fatal`, `panic`, `exception`, `fail`, `timeout`, `refused`, `denied`, `critical`, `abort`). The
 other twelve don't, for example `No space left on device` and `deadlock detected`.
 
+The changes after 0.1.1 were tried out with these messages. So [`messages-new.csv`](messages-new.csv)
+has 24 others, twelve of each kind, written after the changes and also before running anything.
+
 Each message was written into each log at 5 random places, one per run, after the date, host and level
-of a line nearby. That is 960 runs for each row below.
+of a line nearby. That is 960 runs for each number below.
 
-| Error | Written | Budget | Shown | Mixed | Left out |
-|---|---|---|---|---|---|
-| With an error word | once | 2,000 (default) | **90%** | 4% | 7% |
-| | | 500 | **75%** | 2% | 23% |
-| | | 8,000 | **94%** | 5% | 1% |
-| Without one | once | 2,000 (default) | **64%** | 4% | 33% |
-| | | 500 | **18%** | 2% | 80% |
-| | | 8,000 | **90%** | 4% | 5% |
-| With an error word | 5 times | 2,000 (default) | **90%** | 1% | 9% |
-| | | 500 | **69%** | 1% | 30% |
-| | | 8,000 | **99%** | 0% | 1% |
-| Without one | 5 times | 2,000 (default) | **69%** | 6% | 25% |
-| | | 500 | **18%** | 5% | 77% |
-| | | 8,000 | **94%** | 1% | 5% |
+| Error | Written | Budget | Shown | in 0.1.1 | Shown, new messages | in 0.1.1 |
+|---|---|---|---|---|---|---|
+| With an error word | once | 3,400 (default) | **99%** | 90% | **99%** | 91% |
+| | | 800 | **83%** | 75% | **84%** | 77% |
+| | | 12,800 | **100%** | 94% | **100%** | 96% |
+| Without one | once | 3,400 (default) | **74%** | 64% | **72%** | 62% |
+| | | 800 | **17%** | 18% | **16%** | 16% |
+| | | 12,800 | **96%** | 90% | **96%** | 90% |
+| With an error word | 5 times | 3,400 (default) | **94%** | 90% | **94%** | 89% |
+| | | 800 | **72%** | 69% | **72%** | 69% |
+| | | 12,800 | **100%** | 99% | **100%** | 100% |
+| Without one | 5 times | 3,400 (default) | **76%** | 69% | **75%** | 69% |
+| | | 800 | **20%** | 18% | **18%** | 17% |
+| | | 12,800 | **99%** | 94% | **99%** | 94% |
 
-The result depends mostly on how varied the log is. These are the errors written once, at the
-default budget:
+Almost all the others were left out because they didn't fit. At most 1.5% were mixed with other lines.
 
-| Log | Shown, with an error word | Shown, without one |
-|---|---|---|
-| Apache, HDFS, HPC, OpenSSH, Spark, Windows | 100% | 100% |
-| HealthApp | 100% | 87% |
-| Thunderbird | 100% | 57% |
-| BGL | 97% | 10% |
-| Zookeeper | 97% | 23% |
-| Proxifier | 92% | 38% |
-| Linux | 90% | 82% |
-| Android | 85% | 27% |
-| Hadoop | 85% | 0% |
-| OpenStack | 82% | 97% |
-| Mac | 12% | 0% |
+Budgets are not directly comparable by number, because logscan now counts 2.5 characters per token
+instead of 4. For 0.1.1 the budgets were 2,000, 500 and 8,000, which give summaries of about the same
+length: 6% shorter for the default, equal for the others.
+
+The result depends mostly on how varied the log is. These are the errors written once that were
+shown at the default budget:
+
+| Log | With an error word | Without one | New messages, with an error word | New messages, without one |
+|---|---|---|---|---|
+| Apache, HDFS, HPC, OpenSSH, Spark, Windows, Zookeeper | 100% | 100% | 100% | 100% |
+| HealthApp | 100% | 98% | 100% | 100% |
+| Linux | 100% | 100% | 100% | 98% |
+| OpenStack | 100% | 97% | 100% | 85% |
+| Android | 100% | 73% | 100% | 63% |
+| Thunderbird | 100% | 60% | 100% | 65% |
+| Proxifier | 100% | 53% | 100% | 42% |
+| Hadoop | 100% | 0% | 100% | 0% |
+| BGL | 97% | 0% | 100% | 0% |
+| Mac | 80% | 0% | 87% | 0% |
+
+**An error without an error word is easily lost in a log with many rare lines.** In BGL, Hadoop and
+Mac, not one was shown at the default budget. For BGL that is worse than in 0.1.1, which showed 10%.
+If the header says that lines are left out, raise `--max-tokens`.
 
 ### Lines that are rare in the logs themselves
 
 602 labelled types occur exactly once in their log. Most are not errors, but they are the "rare
 lines" that logscan says it keeps, and nobody chose them for this test.
 
-| Budget | Shown | Mixed | Left out |
-|---|---|---|---|
-| 2,000 (default) | 132 (22%) | 95 (16%) | 375 (62%) |
-| 500 | 37 (6%) | 15 (2%) | 550 (91%) |
-| 8,000 | 326 (54%) | 166 (28%) | 110 (18%) |
+| Budget | Shown | in 0.1.1 | Mixed | Left out |
+|---|---|---|---|---|
+| 3,400 (default) | 231 (38%) | 132 (22%) | 61 (10%) | 310 (51%) |
+| 800 | 48 (8%) | 37 (6%) | 22 (4%) | 532 (88%) |
+| 12,800 | 437 (73%) | 326 (54%) | 109 (18%) | 56 (9%) |
 
-Of the 76 with an error word, the default budget showed 32 (42%).
+Of the 76 with an error word, the default budget showed 50 (66%, was 42%).
 
-A larger budget helps with what is left out, but not with what is mixed. In the HPC log, for example,
-temperature reports that end in `normal`, `warning` and `critical` share one pattern.
+A larger budget helps with what is left out, but not with what is mixed.
 
 ### Alerts marked by operators
 
 The operators of the BGL supercomputer marked 143 of the 2,000 lines as alerts, of 15 types. The
-default summary showed 6 types, a budget of 500 showed 2, and one of 8,000 showed all 15.
+default summary showed 9 types (6 in 0.1.1), a budget of 800 showed 1 (was 2), and one of 12,800
+showed all 15.
 
 ## 3. Compression
 
-| Log | Log, tokens | Default summary | Smaller by | Patterns left out | 500-token summary | Patterns left out |
+| Log | Log, tokens | Default summary | Smaller by | Patterns left out | 800-token summary | Patterns left out |
 |---|---|---|---|---|---|---|
-| Android | 69,270 | 2,062 | 34x | 66 of 106 | 134x | 99 of 106 |
-| Apache | 42,310 | 407 | 104x | 0 of 12 | 104x | 0 of 12 |
-| BGL | 78,788 | 2,089 | 38x | 47 of 84 | 149x | 73 of 84 |
-| HDFS | 71,462 | 814 | 88x | 0 of 16 | 136x | 6 of 16 |
-| HPC | 37,294 | 1,470 | 25x | 0 of 35 | 70x | 22 of 35 |
-| Hadoop | 95,738 | 2,072 | 46x | 65 of 98 | 187x | 90 of 98 |
-| HealthApp | 46,364 | 2,115 | 22x | 25 of 74 | 88x | 62 of 74 |
-| Linux | 53,622 | 2,126 | 25x | 44 of 94 | 101x | 84 of 94 |
-| Mac | 79,354 | 2,054 | 39x | 346 of 377 | 155x | 369 of 377 |
-| OpenSSH | 55,804 | 1,039 | 54x | 0 of 24 | 109x | 13 of 24 |
-| OpenStack | 148,280 | 1,825 | 81x | 0 of 33 | 290x | 26 of 33 |
-| Proxifier | 59,241 | 2,054 | 29x | 66 of 102 | 113x | 93 of 102 |
-| Spark | 48,567 | 1,803 | 27x | 0 of 33 | 95x | 23 of 33 |
-| Thunderbird | 80,798 | 2,097 | 38x | 113 of 149 | 153x | 139 of 149 |
-| Windows | 70,859 | 1,960 | 36x | 0 of 45 | 135x | 34 of 45 |
-| Zookeeper | 69,473 | 2,086 | 33x | 23 of 62 | 134x | 53 of 62 |
+| Android | 110,831 | 3,278 | 34x | 91 of 151 | 145x | 140 of 151 |
+| Apache | 67,696 | 353 | 192x | 0 of 6 | 192x | 0 of 6 |
+| BGL | 126,061 | 3,336 | 38x | 61 of 121 | 163x | 106 of 121 |
+| HDFS | 114,339 | 1,011 | 113x | 0 of 16 | 152x | 5 of 16 |
+| HPC | 59,671 | 2,019 | 30x | 0 of 39 | 77x | 23 of 39 |
+| Hadoop | 153,180 | 3,335 | 46x | 57 of 102 | 198x | 93 of 102 |
+| HealthApp | 74,183 | 3,311 | 22x | 13 of 75 | 95x | 61 of 75 |
+| Linux | 85,795 | 3,347 | 26x | 24 of 89 | 112x | 77 of 89 |
+| Mac | 126,966 | 3,325 | 38x | 252 of 301 | 164x | 290 of 301 |
+| OpenSSH | 89,287 | 1,510 | 59x | 0 of 24 | 117x | 13 of 24 |
+| OpenStack | 237,248 | 2,129 | 111x | 0 of 33 | 310x | 23 of 33 |
+| Proxifier | 94,785 | 3,342 | 28x | 56 of 102 | 121x | 92 of 102 |
+| Spark | 77,707 | 2,032 | 38x | 0 of 33 | 106x | 22 of 33 |
+| Thunderbird | 129,278 | 3,274 | 40x | 86 of 150 | 168x | 136 of 150 |
+| Windows | 113,374 | 2,695 | 42x | 0 of 47 | 146x | 34 of 47 |
+| Zookeeper | 111,157 | 3,297 | 34x | 3 of 51 | 144x | 39 of 51 |
 
-The median is 37 times at the default budget. A summary never grows far past its budget, so a log
-ten times longer is compressed about ten times more once the budget is full. That says little about
-quality: always read the number next to the patterns left out.
+The median is 38 times at the default budget, about the same as in 0.1.1. A summary never grows far
+past its budget, so a log ten times longer is compressed about ten times more once the budget is full.
+That says little about quality: always read the number next to the patterns left out.
 
-Tokens are estimated as characters / 4, as logscan does.
+Tokens are estimated as characters / 2.5, as logscan does.
 
 ## What this doesn't measure
 
