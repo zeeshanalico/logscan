@@ -11,10 +11,16 @@ downloads it from a GitHub release, so users don't need Rust.
 
 ## When you release
 
-The plugin names one release, so users get a server that was tested with it. For each release:
+Raise the version in one pull request, in all of these places. Its checks fail if they don't match.
 
-1. Set `version` in [`plugin.json`](../plugins/logscan/.claude-plugin/plugin.json) and the version in
-   its `mcpServers` URL to the new one.
-2. Push the tag. The release must contain `logscan-mcp.mcpb`, or the plugin installs without its tools.
+- `Cargo.toml`: `workspace.package.version` and the `logscan-core` dependency. Then run
+  `cargo update --workspace`, which updates `Cargo.lock`.
+- [`server.json`](../logscan-mcp/server.json): both versions.
+- [`plugin.json`](../plugins/logscan/.claude-plugin/plugin.json): `version`, and the one in the
+  `mcpServers` URL. The plugin names one release, so users get a server that was tested with it.
 
-Users get the update only when `version` changes, so raise it for changes to the skill too.
+Once it is merged, the [release workflow](../.github/workflows/release.yml) builds the downloads and
+creates the tag and the GitHub release. New plugin installs have no tools until it finishes, which
+takes a few minutes. Publish the same commit to crates.io with `cargo publish --workspace --locked`.
+
+Users get a plugin update only when its `version` changes, also for changes to the skill.

@@ -1,17 +1,26 @@
-# Builds the ready-made downloads. To release, push a tag that matches the version in Cargo.toml:
-#   git tag v0.1.2 && git push origin v0.1.2
+# Builds the ready-made downloads. To release, raise the version in Cargo.toml on main: if that
+# version has no tag yet, this builds it, then creates the tag and the GitHub release.
 # Pull requests that touch the build run everything except the last job, so nothing is published.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths:
+      - Cargo.toml
   pull_request:
     paths:
       - .github/workflows/release.yml
       - "**/Cargo.toml"
       - Cargo.lock
       - "mcpb/**"
+      - logscan-mcp/server.json
+      - plugins/logscan/.claude-plugin/plugin.json
+
+# One release at a time, so that two pushes can't both create the same tag.
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -24,7 +33,36 @@ defaults:
     shell: bash
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      is_new: ${{ steps.version.outputs.is_new }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "logscan-cli").version')
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+          server=logscan-mcp/server.json
+          plugin=plugins/logscan/.claude-plugin/plugin.json
+          jq -e --arg v "$version" '.version == $v and all(.packages[]; .version == $v)' "$server" ||
+            { echo "::error file=$server::The version is not $version"; exit 1; }
+          jq -e --arg v "$version" \
+            '.version == $v and (.mcpServers | contains("/download/v\($v)/"))' "$plugin" ||
+            { echo "::error file=$plugin::The version is not $version"; exit 1; }
+          # Prints the tags that start with this name, so a network error can't look like "no tag".
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" --jq '.[].ref')
+          is_new=true
+          if grep -qxF "refs/tags/v$version" <<< "$tags"; then is_new=false; fi
+          echo "is_new=$is_new" | tee -a "$GITHUB_OUTPUT"
+
   build:
+    needs: version
+    if: github.event_name == 'pull_request' || needs.version.outputs.is_new == 'true'
     name: ${{ matrix.target }}
     strategy:
       fail-fast: false
@@ -40,6 +78,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
       # Without this, Windows users would need the Visual C++ runtime.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
     steps:
@@ -73,10 +112,7 @@ jobs:
           fi
           version=$(./logscan --version)
           echo "$version"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$version" != "logscan ${GITHUB_REF_NAME#v}" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match $version"
-            exit 1
-          fi
+          [ "$version" = "logscan $VERSION" ]
           ./logscan generate app.log --lines 1000000
           ./logscan summarize app.log --stats | tee summary.txt
           grep -q "FATAL worker panic" summary.txt
@@ -128,14 +164,15 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [version, package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -158,5 +195,5 @@ jobs:
           need Rust. `SHA256SUMS` has the checksums, and `logscan-mcp.mcpb` is the server packaged for
           Claude.
           EOF
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
-            --title "logscan ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes
+          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" \
+            --title "logscan $VERSION" --notes-file notes.md --generate-notes
