@@ -1,12 +1,12 @@
-use std::io::{self, ErrorKind, Read, Seek, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use logscan_core::{
-    compare, decode, examples_since, normalize_id, parse, parse_reader, render_comparison,
-    render_examples, render_text, summarize, summarize_with_times, Config, SummaryOptions,
+    compare, decode, examples, examples_since, normalize_id, parse, render_comparison, render_text,
+    summarize, summarize_logs, summarize_with_times, Config, Summary, SummaryOptions,
 };
 
 mod generate;
@@ -17,6 +17,9 @@ mod quote;
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Leave out the names of several files in a suggested command if they are longer than this.
+const MAX_COMMAND_CHARS: usize = 200;
 
 #[derive(Parser)]
 #[command(
@@ -33,8 +36,9 @@ struct Cli {
 enum Command {
     /// Group a log into patterns and print a summary that fits a token budget
     Summarize {
-        /// Log file to read ("-" for stdin)
-        file: PathBuf,
+        /// Log files to read, plain or gzip, or folders of them ("-" for stdin)
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
         /// Approximate maximum size of the output, in LLM tokens
         #[arg(long, default_value_t = SummaryOptions::default().max_tokens)]
         max_tokens: usize,
@@ -47,7 +51,7 @@ enum Command {
         /// How similar lines must be to share a pattern (0.0-1.0)
         #[arg(long, default_value_t = 0.5)]
         similarity: f64,
-        /// Use one thread and load the whole log into memory (for comparison)
+        /// Use one thread and load the whole log, a single file, into memory (for comparison)
         #[arg(long, conflicts_with = "times")]
         sequential: bool,
         /// Print timing information to stderr
@@ -56,8 +60,9 @@ enum Command {
     },
     /// Find the patterns that are new or more common since a time, such as a deploy
     Diff {
-        /// Log file to read ("-" for stdin)
-        file: PathBuf,
+        /// Log files to read, plain or gzip, or folders of them ("-" for stdin)
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
         /// The time, in the log's own time zone, e.g. "2026-12-04 15:10", "Dec 4 15:10" or 15:10
         #[arg(long, value_name = "TIME")]
         since: String,
@@ -73,8 +78,9 @@ enum Command {
     },
     /// Show raw example lines for one pattern id printed by `summarize` or `diff`
     Show {
-        /// Log file to read ("-" for stdin)
-        file: PathBuf,
+        /// Log files to read, plain or gzip, or folders of them ("-" for stdin)
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
         /// Pattern id, e.g. 3fa2c91b
         id: String,
         /// Number of example lines
@@ -103,7 +109,7 @@ enum Command {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Summarize {
-            file,
+            files,
             max_tokens,
             json,
             times,
@@ -112,26 +118,30 @@ fn main() -> Result<()> {
             stats,
         } => {
             let config = config_with(similarity)?;
-            let mut log = input::open(&file)?;
+            let logs = input::open(&files)?;
             let opts = SummaryOptions {
                 max_tokens,
                 ..Default::default()
             };
 
             let start = Instant::now();
-            let reading = || format!("reading {}", file.display());
+            let reading = || format!("reading {}", describe(&files));
             let summary = if times {
-                summarize_with_times(&mut log, &config, &opts)
-                    .with_context(|| format!("reading the times in {}", file.display()))?
+                summarize_with_times(logs, &config, &opts)
+                    .with_context(|| format!("reading the times in {}", describe(&files)))?
             } else if sequential {
+                let Some(mut log) = logs.into_single() else {
+                    bail!("--sequential reads only a single file");
+                };
                 let mut bytes = Vec::new();
                 log.read_to_end(&mut bytes).with_context(reading)?;
-                summarize(&parse(&decode(bytes), &config), &opts)
+                let total_bytes = bytes.len() as u64;
+                Summary {
+                    total_bytes,
+                    ..summarize(&parse(&decode(bytes), &config), &opts)
+                }
             } else {
-                summarize(
-                    &parse_reader(&mut log, &config).with_context(reading)?,
-                    &opts,
-                )
+                summarize_logs(logs, &config, &opts).with_context(reading)?
             };
             let elapsed = start.elapsed();
 
@@ -141,11 +151,11 @@ fn main() -> Result<()> {
                 print_out(&format!(
                     "{}\nDrill down: logscan show {} <id>\n",
                     render_text(&summary),
-                    quote::for_shell(&file.to_string_lossy())
+                    in_command(&files)
                 ))?;
             }
             if stats {
-                let mb = log.stream_position()? as f64 / 1_048_576.0;
+                let mb = summary.total_bytes as f64 / 1_048_576.0;
                 eprintln!(
                     "parsed {:.1} MB ({} lines, {} mode) in {:.2?} = {:.0} MB/s",
                     mb,
@@ -157,33 +167,33 @@ fn main() -> Result<()> {
             }
         }
         Command::Diff {
-            file,
+            files,
             since,
             max_tokens,
             json,
             similarity,
         } => {
             let config = config_with(similarity)?;
-            let log = input::open(&file)?;
+            let logs = input::open(&files)?;
             let opts = SummaryOptions {
                 max_tokens,
                 ..Default::default()
             };
-            let comparison = compare(log, &since, &config, &opts)
-                .with_context(|| format!("comparing {}", file.display()))?;
+            let comparison = compare(logs, &since, &config, &opts)
+                .with_context(|| format!("comparing {}", describe(&files)))?;
             if json {
                 print_out(&format!("{}\n", serde_json::to_string_pretty(&comparison)?))?;
             } else {
                 print_out(&format!(
                     "{}\nDrill down: logscan show {} <id> --since {}\n",
                     render_comparison(&comparison),
-                    quote::for_shell(&file.to_string_lossy()),
+                    in_command(&files),
                     quote::for_shell(&since)
                 ))?;
             }
         }
         Command::Show {
-            file,
+            files,
             id,
             count,
             since,
@@ -193,19 +203,18 @@ fn main() -> Result<()> {
                 max_examples: count,
                 ..config_with(similarity)?
             };
-            let log = input::open(&file)?;
+            let logs = input::open(&files)?;
             let id = normalize_id(&id);
             let examples = match since {
-                Some(since) => examples_since(log, &id, &since, &config)
-                    .with_context(|| format!("comparing {}", file.display()))?,
-                None => parse_reader(log, &config)
-                    .with_context(|| format!("reading {}", file.display()))?
-                    .iter()
-                    .find(|c| c.id() == id)
-                    .map(render_examples),
+                Some(since) => examples_since(logs, &id, &since, &config)
+                    .with_context(|| format!("comparing {}", describe(&files)))?,
+                None => examples(logs, &id, &config)
+                    .with_context(|| format!("reading {}", describe(&files)))?,
             };
             let Some(examples) = examples else {
-                bail!("no pattern with id {id}; run `logscan summarize` to list ids");
+                bail!(
+                    "no pattern with id {id}; run `logscan summarize` with the same files to list ids"
+                );
             };
             print_out(&examples)?;
         }
@@ -216,6 +225,28 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The logs in an error message, which names the file itself if there are several.
+fn describe(files: &[PathBuf]) -> String {
+    match files {
+        [file] => file.display().to_string(),
+        _ => "the logs".into(),
+    }
+}
+
+/// The files as arguments of a suggested command.
+fn in_command(files: &[PathBuf]) -> String {
+    let quoted: Vec<String> = files
+        .iter()
+        .map(|file| quote::for_shell(&file.to_string_lossy()))
+        .collect();
+    let arguments = quoted.join(" ");
+    // The shell may have turned `*.log` into hundreds of names.
+    if files.len() > 1 && arguments.len() > MAX_COMMAND_CHARS {
+        return "<the same files>".into();
+    }
+    arguments
 }
 
 /// Like `print!`, but without its panic when the reader has closed the pipe, as `head` does once

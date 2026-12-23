@@ -178,7 +178,7 @@ async fn bad_input_is_a_tool_error_and_the_server_survives() {
         (
             "summarize",
             json!({ "file": dir.path() }),
-            "not a regular file",
+            "no log files in this folder",
         ),
         (
             "summarize",

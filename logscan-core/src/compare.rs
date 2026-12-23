@@ -10,16 +10,15 @@
 //!
 //! Error-like patterns come first in both lists.
 
-use std::io::{Read, Seek};
-
 use serde::Serialize;
 
 use crate::blocks::Blocks;
 use crate::drain::{parse_timed, Cluster, Config};
-use crate::sample::Sample;
+use crate::files::Logs;
+use crate::places::{render_files, Files, Names, PatternFiles};
 use crate::stamp::SECOND;
 use crate::summary::{duration, fill, group_digits, tokens, truncate, SummaryOptions, MAX_CHARS};
-use crate::timeline::{LogError, Moment, Slots, Timeline};
+use crate::timeline::{read_samples, LogError, Moment, Slots, Timeline};
 
 /// A pattern must have at least this many lines since then to count as more common.
 const MIN_LINES: u64 = 5;
@@ -52,6 +51,9 @@ pub struct Change {
     /// When and where the pattern first appeared in the whole log.
     pub first: String,
     pub first_line: usize,
+    /// Set if several files were read. `first_line` is in the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<PatternFiles>,
     /// The first line since the given time.
     pub example: Option<String>,
 }
@@ -66,20 +68,30 @@ pub struct Comparison {
     /// New and more common patterns that did not fit the token budget.
     pub omitted_patterns: usize,
     pub estimated_tokens: usize,
+    /// Set if several files were read, or a folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Files>,
+    /// What the reader should know about how the log was read, such as files that were left out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// Parse a log and find the patterns that are new or more common since a time, written as in the
 /// log or like `2026-12-04 15:10`, `Dec 4 15:10` or `15:10`. The log is the raw bytes of a file,
 /// which may be larger than memory, as for [`parse_reader`](crate::parse_reader).
 ///
+/// Several logs are compared together. Those without timestamps are left out.
+///
 /// Fails if the log has no timestamps, or if the time is not inside the log.
-pub fn compare(
-    log: impl Read + Seek + Send,
+pub fn compare<'a>(
+    logs: impl Into<Logs<'a>>,
     since: &str,
     config: &Config,
     opts: &SummaryOptions,
 ) -> Result<Comparison, LogError> {
-    let (timeline, split, clusters) = parse_split(log, since, config)?;
+    let mut blocks = Blocks::new(logs, config.chunk_lines);
+    let (timeline, split, clusters) = parse_split(&mut blocks, since, config)?;
+    let names = Names::of(blocks.logs());
 
     let total = |slot: usize| clusters.iter().map(|c| counts(c)[slot]).sum();
     let period = |from, to, lines| Period {
@@ -114,6 +126,7 @@ pub fn compare(
                 .map(|t| timeline.format(t.first))
                 .unwrap_or_default(),
             first_line: c.first_line,
+            files: names.as_ref().map(|names| names.pattern(c)),
             example: c.examples.first().map(|e| truncate(e, MAX_CHARS)),
         };
         if is_new {
@@ -132,7 +145,10 @@ pub fn compare(
     });
 
     let found = new.len() + more_common.len();
-    let header_cost = tokens(380);
+    let files = names.map(|names| names.files(&clusters, opts.max_tokens));
+    let mut notes = blocks.logs().notes();
+    notes.extend(timeline.notes.iter().cloned());
+    let header_cost = tokens(380 + render_files(files.as_ref(), &notes).len());
     let budget = opts.max_tokens.saturating_sub(header_cost);
     let mut spent = 0;
     let (new, more_common) = pick(new, more_common, budget, &mut spent);
@@ -144,29 +160,30 @@ pub fn compare(
         new,
         more_common,
         estimated_tokens: spent + header_cost,
+        files,
+        notes,
     })
 }
 
 /// Parse a log and count every pattern before and since a time.
 fn parse_split(
-    log: impl Read + Seek + Send,
+    blocks: &mut Blocks,
     since: &str,
     config: &Config,
 ) -> Result<(Timeline, Moment, Vec<Cluster>), LogError> {
-    let mut blocks = Blocks::new(log, config.chunk_lines);
-    let sample = Sample::read(&mut blocks)?;
-    let timeline = Timeline::read(&mut blocks, &sample)?;
+    let samples = read_samples(blocks)?;
+    let timeline = Timeline::read(blocks, &samples)?;
     let split = timeline.locate(since)?;
     let slots = Slots::split(split);
-    let clusters = parse_timed(&mut blocks, &sample, config, &timeline, &slots)?;
+    let clusters = parse_timed(blocks, &samples, config, &timeline, &slots)?;
     Ok((timeline, split, clusters))
 }
 
-/// Lines before and since the split.
+/// Lines before and since the split. Lines from files without times are neither.
 fn counts(c: &Cluster) -> [u64; 2] {
     match c.tally.as_ref().map(|t| t.counts.as_slice()) {
         Some(&[before, after]) => [before, after],
-        _ => unreachable!("every line was counted in one of two slots"),
+        _ => [0, 0],
     }
 }
 
@@ -219,7 +236,8 @@ fn pick(
 
 fn cost(c: &Change) -> usize {
     let example = c.example.as_ref().map_or(0, |e| e.len() + 12);
-    tokens(c.template.len() + example + 84)
+    let place = c.files.as_ref().map_or(0, |f| f.describe_first().len());
+    tokens(c.template.len() + example + place + 84)
 }
 
 /// Plain-text rendering for terminals and for pasting into an AI prompt.
@@ -245,17 +263,20 @@ pub fn render_comparison(c: &Comparison) -> String {
         c.total_patterns, c.estimated_tokens
     );
 
+    out.push_str(&render_files(c.files.as_ref(), &c.notes));
+
     if !c.new.is_empty() {
         let _ = writeln!(out, "\nNew:");
     }
     for p in &c.new {
         let _ = writeln!(
             out,
-            "  [{}] {:>11}x  first at {}, line {}  {}{}",
+            "  [{}] {:>11}x  first at {}, line {}{}  {}{}",
             p.id,
             group_digits(p.after),
             p.first,
             group_digits(p.first_line as u64),
+            (p.files.as_ref()).map_or(String::new(), PatternFiles::describe_first),
             if p.flagged { "!! " } else { "" },
             p.template
         );
@@ -268,11 +289,12 @@ pub fn render_comparison(c: &Comparison) -> String {
     for p in &c.more_common {
         let _ = writeln!(
             out,
-            "  [{}] {:>11}x  {} before, now {} as often  {}{}",
+            "  [{}] {:>11}x  {} before, now {} as often{}  {}{}",
             p.id,
             group_digits(p.after),
             group_digits(p.before),
             times(p.ratio.unwrap_or_default()),
+            (p.files.as_ref()).map_or(String::new(), |f| format!(", {}", f.describe())),
             if p.flagged { "!! " } else { "" },
             p.template
         );
@@ -321,21 +343,32 @@ fn rate(lines: u64, seconds: i64) -> String {
 
 /// Raw example lines of one pattern since a time, or `None` if no pattern has that id.
 /// `config.max_examples` is the number of lines.
-pub fn examples_since(
-    log: impl Read + Seek + Send,
+pub fn examples_since<'a>(
+    logs: impl Into<Logs<'a>>,
     id: &str,
     since: &str,
     config: &Config,
 ) -> Result<Option<String>, LogError> {
-    let (timeline, split, clusters) = parse_split(log, since, config)?;
+    let mut blocks = Blocks::new(logs, config.chunk_lines);
+    let (timeline, split, clusters) = parse_split(&mut blocks, since, config)?;
+    let names = Names::of(blocks.logs());
     Ok(clusters.iter().find(|c| c.id() == id).map(|c| {
         let [before, after] = counts(c);
         let mut out = format!(
-            "[{}] {after}x since {}, {before}x before  {}\n\n",
+            "[{}] {after}x since {}, {before}x before  {}\n",
             c.id(),
             timeline.format(split),
             c.template_string(),
         );
+        if let Some(names) = &names {
+            out.push_str(&format!(
+                "{}\n\n{}",
+                names.render_counts(c),
+                names.render_examples(c)
+            ));
+            return out;
+        }
+        out.push('\n');
         for example in &c.examples {
             out.push_str(&format!("  {example}\n"));
         }

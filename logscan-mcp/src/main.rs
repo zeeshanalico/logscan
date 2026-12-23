@@ -2,18 +2,16 @@
 //!
 //! Stdout carries the protocol, so nothing else may be printed there.
 
-use std::fs::{self, File};
-
 use anyhow::{bail, Context, Result};
 use logscan_core::{
-    compare, examples_since, normalize_id, parse_reader, render_comparison, render_examples,
-    render_text, summarize, summarize_with_times, Config, SummaryOptions,
+    compare, examples, examples_since, normalize_id, render_comparison, render_text,
+    summarize_logs, summarize_with_times, Config, Logs, SummaryOptions,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{tool, tool_handler, tool_router, transport::stdio, ServerHandler, ServiceExt};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 // The static Linux downloads use musl, whose own allocator is very slow when many threads allocate.
 #[cfg(target_env = "musl")]
@@ -27,8 +25,10 @@ const INSTRUCTIONS: &str = "Compress large log files into a few patterns. Call `
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SummarizeArgs {
-    /// Path of the log file to read. Prefer an absolute path.
-    file: String,
+    /// Paths of the log files to read, plain or gzip, or of folders of them. They are read as one
+    /// log. Prefer absolute paths.
+    #[serde(alias = "file", deserialize_with = "one_or_many")]
+    files: Vec<String>,
     /// Approximate maximum size of the summary, in LLM tokens.
     #[serde(default = "default_max_tokens")]
     max_tokens: usize,
@@ -47,8 +47,10 @@ struct SummarizeArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct DiffArgs {
-    /// Path of the log file to read. Prefer an absolute path.
-    file: String,
+    /// Paths of the log files to read, plain or gzip, or of folders of them. They are read as one
+    /// log. Prefer absolute paths.
+    #[serde(alias = "file", deserialize_with = "one_or_many")]
+    files: Vec<String>,
     /// The time to compare before and after, e.g. "2026-12-04 15:10", "Dec 4 15:10" or "15:10".
     /// Without a zone such as Z or +02:00, it is read in the log's own time zone, which may
     /// differ from the user's.
@@ -67,8 +69,9 @@ struct DiffArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ShowArgs {
-    /// Path of the log file to read. Prefer an absolute path.
-    file: String,
+    /// The same files or folders as for `summarize` or `diff`, or the ids can differ.
+    #[serde(alias = "file", deserialize_with = "one_or_many")]
+    files: Vec<String>,
     /// Pattern id printed by `summarize` or `diff`, e.g. 3fa2c91b.
     id: String,
     /// Number of example lines.
@@ -80,6 +83,21 @@ struct ShowArgs {
     /// Must match the value used with `summarize` or `diff`.
     #[serde(default = "default_similarity")]
     similarity: f64,
+}
+
+/// Accepts a single path too. It was the only way before logscan could read several files, and
+/// agents write it anyway.
+fn one_or_many<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged, expecting = "expected a path or a list of paths")]
+    enum Paths {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Paths::deserialize(deserializer)? {
+        Paths::One(path) => vec![path],
+        Paths::Many(paths) => paths,
+    })
 }
 
 fn default_max_tokens() -> usize {
@@ -99,9 +117,10 @@ struct LogscanServer;
 #[tool_router]
 impl LogscanServer {
     #[tool(
-        description = "Group every line of a log file into patterns and return a summary that \
-            fits a token budget: the most frequent patterns, plus rare ones (error-like first) \
-            with an example line. Each pattern has an id to pass to `show`.",
+        description = "Group every line of one or more log files, or of all logs in a folder, into \
+            patterns and return a summary that fits a token budget: the most frequent patterns, \
+            plus rare ones (error-like first) with an example line. With several files, it says \
+            which file each pattern is in. Each pattern has an id to pass to `show`.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn summarize(
@@ -112,9 +131,9 @@ impl LogscanServer {
     }
 
     #[tool(
-        description = "Compare a log file before and after a time, such as a deploy or the start \
+        description = "Compare log files before and after a time, such as a deploy or the start \
             of an incident. Returns the patterns that are new or clearly more common since then, \
-            errors first, with an example line. The log needs timestamps.",
+            errors first, with an example line. The logs need timestamps.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn diff(&self, Parameters(args): Parameters<DiffArgs>) -> Result<String, String> {
@@ -162,41 +181,43 @@ async fn run_blocking(
 
 fn run_summarize(args: &SummarizeArgs) -> Result<String> {
     let config = config_with(args.similarity)?;
-    let log = open_log(&args.file)?;
+    let logs = open_logs(&args.files)?;
     let opts = SummaryOptions {
         max_tokens: args.max_tokens,
         ..Default::default()
     };
-    let reading = || format!("reading {}", args.file);
+    let reading = || format!("reading {}", describe(&args.files));
     let summary = if args.times {
-        summarize_with_times(log, &config, &opts).with_context(reading)?
+        summarize_with_times(logs, &config, &opts).with_context(reading)?
     } else {
-        summarize(&parse_reader(log, &config).with_context(reading)?, &opts)
+        summarize_logs(logs, &config, &opts).with_context(reading)?
     };
     if args.json {
         return Ok(serde_json::to_string_pretty(&summary)?);
     }
     Ok(format!(
-        "{}\nDrill down: call `show` with this file and a pattern id",
-        render_text(&summary)
+        "{}\nDrill down: call `show` with {} and a pattern id",
+        render_text(&summary),
+        these(&args.files)
     ))
 }
 
 fn run_diff(args: &DiffArgs) -> Result<String> {
     let config = config_with(args.similarity)?;
-    let log = open_log(&args.file)?;
+    let logs = open_logs(&args.files)?;
     let opts = SummaryOptions {
         max_tokens: args.max_tokens,
         ..Default::default()
     };
-    let comparison = compare(log, &args.since, &config, &opts)
-        .with_context(|| format!("comparing {}", args.file))?;
+    let comparison = compare(logs, &args.since, &config, &opts)
+        .with_context(|| format!("comparing {}", describe(&args.files)))?;
     if args.json {
         return Ok(serde_json::to_string_pretty(&comparison)?);
     }
     Ok(format!(
-        "{}\nDrill down: call `show` with this file, a pattern id and the same `since`",
-        render_comparison(&comparison)
+        "{}\nDrill down: call `show` with {}, a pattern id and the same `since`",
+        render_comparison(&comparison),
+        these(&args.files)
     ))
 }
 
@@ -205,18 +226,17 @@ fn run_show(args: &ShowArgs) -> Result<String> {
         max_examples: args.count,
         ..config_with(args.similarity)?
     };
-    let log = open_log(&args.file)?;
+    let logs = open_logs(&args.files)?;
     let id = normalize_id(&args.id);
     let examples = match &args.since {
-        Some(since) => examples_since(log, &id, since, &config)
-            .with_context(|| format!("comparing {}", args.file))?,
-        None => parse_reader(log, &config)
-            .with_context(|| format!("reading {}", args.file))?
-            .iter()
-            .find(|c| c.id() == id)
-            .map(render_examples),
+        Some(since) => examples_since(logs, &id, since, &config)
+            .with_context(|| format!("comparing {}", describe(&args.files)))?,
+        None => examples(logs, &id, &config)
+            .with_context(|| format!("reading {}", describe(&args.files)))?,
     };
-    examples.with_context(|| format!("no pattern with id {id}; call `summarize` to list ids"))
+    examples.with_context(|| {
+        format!("no pattern with id {id}; call `summarize` with the same files to list ids")
+    })
 }
 
 fn config_with(similarity: f64) -> Result<Config> {
@@ -229,14 +249,32 @@ fn config_with(similarity: f64) -> Result<Config> {
     })
 }
 
-fn open_log(path: &str) -> Result<File> {
-    if path == "-" {
-        bail!("stdin is not available over MCP; pass a file path");
+fn open_logs(paths: &[String]) -> Result<Logs<'static>> {
+    if paths.is_empty() {
+        bail!("files is empty; pass at least one path");
     }
-    // Reading a device or pipe could block forever or never end.
-    let meta = fs::metadata(path).with_context(|| format!("reading {path}"))?;
-    if !meta.is_file() {
-        bail!("{path} is not a regular file");
+    let mut logs = Logs::default();
+    for path in paths {
+        if path == "-" {
+            bail!("stdin is not available over MCP; pass a file path");
+        }
+        logs.add_path(path)
+            .with_context(|| format!("reading {path}"))?;
     }
-    File::open(path).with_context(|| format!("reading {path}"))
+    Ok(logs)
+}
+
+/// The logs in an error message, which names the file itself if there are several.
+fn describe(paths: &[String]) -> &str {
+    match paths {
+        [path] => path,
+        _ => "the logs",
+    }
+}
+
+fn these(paths: &[String]) -> &'static str {
+    match paths {
+        [_] => "this path",
+        _ => "the same files",
+    }
 }

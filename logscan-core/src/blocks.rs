@@ -5,14 +5,15 @@
 //! input must be seekable. [`Blocks::each`] is one pass over it.
 //!
 //! A block is the unit of parallel work. Where blocks end depends only on the log, not on the
-//! number of cores, so the results don't depend on it either.
+//! number of cores, so the results don't depend on it either. Every file has its own blocks.
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read};
 use std::mem;
 
 use rayon::prelude::*;
 
 use crate::decode::Encoding;
+use crate::files::{Input, Logs};
 
 /// A block ends after this many bytes, even if it has fewer lines than it may have.
 const MAX_BLOCK_BYTES: usize = 16 << 20;
@@ -22,9 +23,11 @@ const READ_BYTES: usize = 1 << 20;
 
 /// Consecutive lines of a log.
 pub(crate) struct Block {
-    /// 0-based position among the blocks. The same in every pass.
+    /// Position in [`Logs::files`] of the file that it is from.
+    pub file: usize,
+    /// 0-based position among the blocks of the file. The same in every pass.
     pub index: usize,
-    /// 0-based position in the log of its first line.
+    /// 0-based position in the file of its first line.
     pub first_line: usize,
     bytes: Vec<u8>,
     encoding: Encoding,
@@ -36,46 +39,57 @@ impl Block {
     }
 }
 
-/// A log that can be read several times.
-pub(crate) struct Blocks<R> {
-    input: R,
+/// Logs that can be read several times.
+pub(crate) struct Blocks<'a> {
+    logs: Logs<'a>,
     max_lines: usize,
     max_bytes: usize,
-    /// Size of the log, known after the first pass. Lines that are added to the log later must
+    /// Size of every file, known after the first pass. Lines that are added to a log later must
     /// not appear in only some of the passes.
-    len: Option<u64>,
+    lens: Option<Vec<u64>>,
 }
 
-impl<R: Read + Seek + Send> Blocks<R> {
-    pub fn new(input: R, max_lines: usize) -> Self {
+impl<'a> Blocks<'a> {
+    pub fn new(logs: impl Into<Logs<'a>>, max_lines: usize) -> Self {
         Blocks {
-            input,
+            logs: logs.into(),
             max_lines: max_lines.max(1),
             max_bytes: MAX_BLOCK_BYTES,
-            len: None,
+            lens: None,
         }
     }
 
-    /// Read the whole log once. `work` runs on many blocks at the same time, while the next ones
-    /// are being read. `each` gets the results in the order of the log.
+    pub fn logs(&self) -> &Logs<'a> {
+        &self.logs
+    }
+
+    /// Size of all files together, or 0 before the first pass.
+    pub fn total_bytes(&self) -> u64 {
+        self.lens.iter().flatten().sum()
+    }
+
+    /// Change the order of the files. `order` has the current position of every file.
+    pub fn reorder(&mut self, order: &[usize]) {
+        self.logs.files = in_order(mem::take(&mut self.logs.files), order);
+        self.lens = self.lens.take().map(|lens| in_order(lens, order));
+    }
+
+    /// Read all files once. `work` runs on many blocks at the same time, while the next ones
+    /// are being read. `each` gets the results in the order of the files and their lines.
     pub fn each<T: Send>(
         &mut self,
         work: impl Fn(Block) -> T + Sync,
         mut each: impl FnMut(T),
     ) -> io::Result<()> {
-        self.input.seek(SeekFrom::Start(0))?;
+        let lens = self.lens.as_deref();
         let mut pass = Pass {
-            input: (&mut self.input).take(self.len.unwrap_or(u64::MAX)),
+            logs: &mut self.logs,
             max_lines: self.max_lines,
             max_bytes: self.max_bytes,
-            encoding: Encoding::Utf8,
-            buffer: Vec::new(),
-            at_end: false,
-            len: 0,
-            index: 0,
-            line: 0,
+            lens,
+            read: Vec::new(),
+            current: None,
         };
-        pass.start()?;
         let mut batch = pass.batch()?;
         while !batch.is_empty() {
             let (next, results) = rayon::join(
@@ -85,14 +99,16 @@ impl<R: Read + Seek + Send> Blocks<R> {
             results.into_iter().for_each(&mut each);
             batch = next?;
         }
-
-        let len = pass.len;
-        if self.len.is_some_and(|before| before != len) {
-            return Err(changed());
-        }
-        self.len = Some(len);
+        let read = pass.read;
+        self.lens = Some(read);
         Ok(())
     }
+}
+
+pub(crate) fn in_order<T>(items: Vec<T>, order: &[usize]) -> Vec<T> {
+    let mut items: Vec<Option<T>> = items.into_iter().map(Some).collect();
+    let next = order.iter().filter_map(|&i| items[i].take());
+    next.collect()
 }
 
 /// The log was cut off or replaced between two passes, for example by log rotation.
@@ -100,10 +116,21 @@ pub(crate) fn changed() -> io::Error {
     io::Error::other("the log changed while it was being read. Try again, or use a copy of it")
 }
 
-struct Pass<R> {
-    input: io::Take<R>,
+/// Goes through all files.
+struct Pass<'p, 'a> {
+    logs: &'p mut Logs<'a>,
     max_lines: usize,
     max_bytes: usize,
+    /// Read no more than this of each file.
+    lens: Option<&'p [u64]>,
+    /// Bytes read of each file that is finished.
+    read: Vec<u64>,
+    current: Option<FilePass>,
+}
+
+/// Goes through one file.
+struct FilePass {
+    max_len: u64,
     encoding: Encoding,
     /// What was read and is not in a block yet.
     buffer: Vec<u8>,
@@ -115,22 +142,79 @@ struct Pass<R> {
     line: usize,
 }
 
-impl<R: Read> Pass<R> {
-    fn start(&mut self) -> io::Result<()> {
-        self.fill()?;
-        let (encoding, bom) = Encoding::detect(&self.buffer);
-        self.encoding = encoding;
-        self.buffer.drain(..bom);
-        Ok(())
+impl Pass<'_, '_> {
+    /// The next few blocks, or none after the last file.
+    fn batch(&mut self) -> io::Result<Vec<Block>> {
+        // More than one for each thread, because some take longer than others.
+        let max_blocks = rayon::current_num_threads() * 2;
+        let mut blocks = Vec::new();
+        let mut bytes = 0;
+        while blocks.len() < max_blocks && bytes < MAX_BATCH_BYTES {
+            let file = self.read.len();
+            if file == self.logs.files.len() {
+                break;
+            }
+            match self.block(file).map_err(|e| self.logs.error(file, e))? {
+                Some(block) => {
+                    bytes += block.bytes.len();
+                    blocks.push(block);
+                }
+                None => self.current = None,
+            }
+        }
+        Ok(blocks)
+    }
+
+    /// The next block of this file. At its end, there is none, and the next file is up.
+    fn block(&mut self, file: usize) -> io::Result<Option<Block>> {
+        let input = &mut *self.logs.files[file].input;
+        let max_len = self.lens.map(|lens| lens[file]);
+        let current = match &mut self.current {
+            Some(current) => current,
+            None => {
+                input.rewind()?;
+                let max_len = max_len.unwrap_or(u64::MAX);
+                self.current.insert(FilePass::start(input, max_len)?)
+            }
+        };
+        let block = current.block(input, file, self.max_lines, self.max_bytes)?;
+        if block.is_none() {
+            if max_len.is_some_and(|before| before != current.len) {
+                return Err(changed());
+            }
+            input.rewind()?; // may close the file
+            self.read.push(current.len);
+        }
+        Ok(block)
+    }
+}
+
+impl FilePass {
+    fn start(input: &mut dyn Input, max_len: u64) -> io::Result<Self> {
+        let mut pass = FilePass {
+            max_len,
+            encoding: Encoding::Utf8,
+            buffer: Vec::new(),
+            at_end: false,
+            len: 0,
+            index: 0,
+            line: 0,
+        };
+        pass.fill(input)?;
+        let (encoding, bom) = Encoding::detect(&pass.buffer);
+        pass.encoding = encoding;
+        pass.buffer.drain(..bom);
+        Ok(pass)
     }
 
     /// Read up to `READ_BYTES` more.
-    fn fill(&mut self) -> io::Result<()> {
+    fn fill(&mut self, input: &mut dyn Input) -> io::Result<()> {
+        let mut input = input.take(self.max_len - self.len);
         let start = self.buffer.len();
         self.buffer.resize(start + READ_BYTES, 0);
         let mut end = start;
         while end < self.buffer.len() {
-            match self.input.read(&mut self.buffer[end..]) {
+            match input.read(&mut self.buffer[end..]) {
                 Ok(0) => {
                     self.at_end = true;
                     break;
@@ -145,34 +229,24 @@ impl<R: Read> Pass<R> {
         Ok(())
     }
 
-    /// The next few blocks, or none at the end of the log.
-    fn batch(&mut self) -> io::Result<Vec<Block>> {
-        // More than one for each thread, because some take longer than others.
-        let max_blocks = rayon::current_num_threads() * 2;
-        let mut blocks = Vec::new();
-        let mut bytes = 0;
-        while blocks.len() < max_blocks && bytes < MAX_BATCH_BYTES {
-            let Some(block) = self.block()? else {
-                break;
-            };
-            bytes += block.bytes.len();
-            blocks.push(block);
-        }
-        Ok(blocks)
-    }
-
-    fn block(&mut self) -> io::Result<Option<Block>> {
+    fn block(
+        &mut self,
+        input: &mut dyn Input,
+        file: usize,
+        max_lines: usize,
+        max_bytes: usize,
+    ) -> io::Result<Option<Block>> {
         let (mut end, mut lines) = (0, 0);
         let mut searched = 0;
         loop {
             for line_end in self.encoding.line_ends(&self.buffer, searched) {
                 end = line_end;
                 lines += 1;
-                if lines == self.max_lines || end >= self.max_bytes {
+                if lines == max_lines || end >= max_bytes {
                     break;
                 }
             }
-            if lines == self.max_lines || end >= self.max_bytes {
+            if lines == max_lines || end >= max_bytes {
                 break;
             }
             if self.at_end {
@@ -183,7 +257,7 @@ impl<R: Read> Pass<R> {
             }
             // The last two bytes could be the first part of a line break.
             searched = self.buffer.len().saturating_sub(2).max(end);
-            self.fill()?;
+            self.fill(input)?;
         }
         if end == 0 {
             return Ok(None);
@@ -193,6 +267,7 @@ impl<R: Read> Pass<R> {
         rest.extend_from_slice(&self.buffer[end..]);
         self.buffer.truncate(end);
         let block = Block {
+            file,
             index: self.index,
             first_line: self.line,
             bytes: mem::replace(&mut self.buffer, rest),
@@ -208,10 +283,11 @@ impl<R: Read> Pass<R> {
 mod tests {
     use super::*;
     use crate::decode::decode;
-    use std::io::Cursor;
+    use std::io::{Cursor, Seek, SeekFrom};
+    use std::sync::{Arc, Mutex};
 
     /// Position, first line and text of every block.
-    fn read<R: Read + Seek + Send>(blocks: &mut Blocks<R>) -> io::Result<Vec<(usize, String)>> {
+    fn read(blocks: &mut Blocks) -> io::Result<Vec<(usize, String)>> {
         let mut out = Vec::new();
         blocks.each(
             |b| (b.index, b.first_line, b.into_text()),
@@ -283,15 +359,75 @@ mod tests {
         }
     }
 
+    /// A log that others can change while it is being read.
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Cursor<Vec<u8>>>>);
+
+    impl Read for Shared {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().read(buffer)
+        }
+    }
+
+    impl Seek for Shared {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.lock().unwrap().seek(to)
+        }
+    }
+
     #[test]
     fn a_log_that_grows_or_shrinks_between_passes() {
-        let mut blocks = Blocks::new(Cursor::new(b"a\nb\n".to_vec()), 10);
+        let log = Shared::default();
+        let change = |f: fn(&mut Vec<u8>)| f(log.0.lock().unwrap().get_mut());
+        change(|bytes| bytes.extend(b"a\nb\n"));
+        let mut blocks = Blocks::new(log.clone(), 10);
         let first = read(&mut blocks).unwrap();
-        blocks.input.get_mut().extend(b"c\n");
+        change(|bytes| bytes.extend(b"c\n"));
         assert_eq!(read(&mut blocks).unwrap(), first);
 
-        blocks.input.get_mut().truncate(2);
+        change(|bytes| bytes.truncate(2));
         let error = read(&mut blocks).unwrap_err().to_string();
         assert!(error.starts_with("the log changed"), "{error}");
+    }
+
+    #[test]
+    fn files_have_their_own_blocks_and_encoding() {
+        let mut logs = Logs::default();
+        let files = ["a\nb\nlast", "", "é\n", "c\nd\ne\n"];
+        for (i, text) in files.iter().enumerate() {
+            let bytes = if i == 2 {
+                utf16(text, u16::to_le_bytes)
+            } else {
+                text.as_bytes().to_vec()
+            };
+            logs.add_reader(i.to_string(), Cursor::new(bytes)).unwrap();
+        }
+        let mut blocks = Blocks::new(logs, 2);
+        let mut read = |expected: &[(usize, usize, usize, &str)]| {
+            let mut out = Vec::new();
+            blocks
+                .each(
+                    |b| (b.file, b.index, b.first_line, b.into_text()),
+                    |block| out.push(block),
+                )
+                .unwrap();
+            let out: Vec<_> = out.iter().map(|b| (b.0, b.1, b.2, b.3.as_str())).collect();
+            assert_eq!(out, expected);
+            blocks.reorder(&[3, 2, 1, 0]);
+        };
+        read(&[
+            (0, 0, 0, "a\nb\n"),
+            (0, 1, 2, "last"),
+            (2, 0, 0, "é\n"),
+            (3, 0, 0, "c\nd\n"),
+            (3, 1, 2, "e\n"),
+        ]);
+        read(&[
+            (0, 0, 0, "c\nd\n"),
+            (0, 1, 2, "e\n"),
+            (1, 0, 0, "é\n"),
+            (3, 0, 0, "a\nb\n"),
+            (3, 1, 2, "last"),
+        ]);
     }
 }
