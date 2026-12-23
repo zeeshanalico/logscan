@@ -18,6 +18,9 @@
 //! Here [`parse`] and [`parse_parallel`] find the header that most lines share, and steps 1
 //! and 2 look only at the tokens after it. Templates still contain it.
 //!
+//! A stack trace counts as one line. Traces with different types of errors, or caused by different
+//! lines of code, never share a template.
+//!
 //! ## Parallelism
 //!
 //! Drain is sequential: each line depends on the templates built so far. To use all
@@ -38,11 +41,12 @@ use std::sync::Arc;
 use crate::blocks::{Block, Blocks};
 use crate::fnv::Fnv;
 use crate::header::Header;
-use crate::json::tokenize_json;
-use crate::mask::tokenize;
+use crate::json::read_json;
+use crate::mask::{mask_token, tokenize};
 use crate::sample::Sample;
 use crate::summary::Severity;
 use crate::timeline::{Moment, Slots, Tally, Timeline};
+use crate::trace::{self, Trace};
 
 /// Placeholder for template positions that vary between lines.
 pub const WILDCARD: &str = "<*>";
@@ -82,9 +86,12 @@ impl Default for Config {
 pub struct Cluster {
     pub template: Vec<String>,
     pub count: u64,
+    /// Lines that matched. More than `count` for stack traces: each is counted once, but has
+    /// many lines.
+    pub lines: u64,
     /// 1-based line number where this pattern first appeared.
     pub first_line: usize,
-    /// The first few raw lines that matched.
+    /// The first few raw lines that matched, or whole stack traces.
     pub examples: Vec<String>,
     /// The lines contain an error-like word (error, panic, timeout, ...). Lines that do never
     /// share a pattern with lines that don't.
@@ -93,11 +100,28 @@ pub struct Cluster {
     pub(crate) warning: bool,
     /// When the lines were written, if that was asked for.
     pub(crate) tally: Option<Tally>,
+    /// Set for stack traces.
+    pub(crate) trace: Option<TraceKind>,
+}
+
+/// What stack traces must have in common to share a pattern.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TraceKind {
+    /// The types of the error and its cause.
+    pub types: String,
+    /// The line of code that caused the error.
+    pub location: Option<String>,
 }
 
 impl Cluster {
     pub fn template_string(&self) -> String {
         self.template.join(" ")
+    }
+
+    /// The line of code that caused the error, if this is a stack trace: of the frames that
+    /// aren't in a library, the one closest to the error.
+    pub fn location(&self) -> Option<&str> {
+        self.trace.as_ref()?.location.as_deref()
     }
 
     /// Short id that stays the same across runs for the same template.
@@ -108,6 +132,10 @@ impl Cluster {
                 h.write(b" ");
             }
             h.write(t.as_bytes());
+        }
+        if let Some(location) = self.location() {
+            h.write(b" at ");
+            h.write(location.as_bytes());
         }
         let h = h.finish();
         format!("{:08x}", (h ^ (h >> 32)) as u32)
@@ -147,53 +175,90 @@ impl Drain {
     }
 
     /// Add one raw log line, plain text or JSON. `line_no` is 1-based.
+    ///
+    /// The lines of a stack trace must be added together, with [`Drain::add_lines`].
     pub fn add_line(&mut self, line: &str, line_no: usize) {
-        let (tokens, severity) = read(line);
-        if tokens.is_empty() {
-            return;
-        }
-        self.add_tokens(&tokens, severity, 1, line_no, &[line]);
+        self.add(Entry::read(line, line_no), &[line]);
     }
 
-    /// Like [`Drain::add_line`], and also count the line in its slot of time.
-    fn add_timed_line(&mut self, line: &str, line_no: usize, moment: Moment, slots: &Slots) {
-        let (tokens, severity) = read(line);
-        if tokens.is_empty() {
-            return;
+    /// Add consecutive raw log lines. A stack trace among them counts as one.
+    /// `first_line_no` is 1-based.
+    pub fn add_lines(&mut self, lines: &[&str], first_line_no: usize) {
+        self.add_entries(lines, first_line_no, |_, _| true);
+    }
+
+    /// Like [`Drain::add_lines`], and also count the lines in their slots of time.
+    fn add_timed_lines(
+        &mut self,
+        lines: &[&str],
+        first_line_no: usize,
+        moments: &[Moment],
+        slots: &Slots,
+    ) {
+        self.add_entries(lines, first_line_no, |entry, i| {
+            let slot = slots.of(moments[i]);
+            let mut tally = Tally::new(moments[i], slots.len());
+            tally.add(moments[i], slot, entry.lines);
+            entry.tally = Some(tally);
+            slot >= slots.examples_from
+        });
+    }
+
+    /// `prepare` gets every entry and the position of its first line, and returns whether it may
+    /// be an example.
+    fn add_entries(
+        &mut self,
+        lines: &[&str],
+        first_line_no: usize,
+        prepare: impl Fn(&mut Entry, usize) -> bool,
+    ) {
+        let mut traces = trace::find(lines).into_iter().peekable();
+        // Lines of other containers may be between those of a trace.
+        let mut in_trace = vec![
+            false;
+            if traces.peek().is_some() {
+                lines.len()
+            } else {
+                0
+            }
+        ];
+        for (i, line) in lines.iter().enumerate() {
+            if let Some(trace) = traces.next_if(|t| t.lines[0] == i) {
+                let mut entry = Entry::from_trace(&trace, lines, first_line_no + i);
+                let raw: Vec<&str> = trace.lines.iter().map(|&i| lines[i]).collect();
+                for &i in &trace.lines {
+                    in_trace[i] = true;
+                }
+                if prepare(&mut entry, i) {
+                    self.add(entry, &[&raw.join("\n")]);
+                } else {
+                    self.add(entry, &[]);
+                }
+            } else if !in_trace.get(i).is_some_and(|t| *t) {
+                let mut entry = Entry::read(line, first_line_no + i);
+                let examples = [*line];
+                let n = usize::from(prepare(&mut entry, i));
+                self.add(entry, &examples[..n]);
+            }
         }
-        let slot = slots.of(moment);
-        let examples: &[&str] = if slot >= slots.examples_from {
-            &[line]
-        } else {
-            &[]
-        };
-        let idx = self.add_tokens(&tokens, severity, 1, line_no, examples);
-        self.clusters[idx]
-            .tally
-            .get_or_insert_with(|| Tally::new(moment, slots.len()))
-            .add(moment, slot);
     }
 
     /// Merge a template produced by another `Drain` (used by [`parse_parallel`]).
     pub fn add_cluster(&mut self, c: Cluster) {
-        self.join(c);
-    }
-
-    /// Returns the index of the cluster that `c` joined.
-    fn join(&mut self, c: Cluster) -> usize {
         let examples: Vec<&str> = c.examples.iter().map(String::as_str).collect();
-        let severity = Severity {
-            flagged: c.flagged,
-            warning: c.warning,
+        let entry = Entry {
+            severity: Severity {
+                flagged: c.flagged,
+                warning: c.warning,
+            },
+            tokens: c.template.iter().map(|t| t.as_str().into()).collect(),
+            count: c.count,
+            lines: c.lines,
+            first_line: c.first_line,
+            tally: c.tally,
+            trace: c.trace,
         };
-        let idx = self.add_tokens(&c.template, severity, c.count, c.first_line, &examples);
-        let tally = &mut self.clusters[idx].tally;
-        match (&mut *tally, c.tally) {
-            (Some(tally), Some(more)) => tally.merge(&more),
-            (None, more) => *tally = more,
-            (Some(_), None) => {}
-        }
-        idx
+        self.add(entry, &examples);
     }
 
     /// Finish and return clusters, most frequent first.
@@ -204,30 +269,21 @@ impl Drain {
         self.clusters
     }
 
-    /// Returns the index of the cluster that the tokens joined, so the caller can update its tally.
-    fn add_tokens<T: AsRef<str>>(
-        &mut self,
-        tokens: &[T],
-        severity: Severity,
-        count: u64,
-        first_line: usize,
-        examples: &[&str],
-    ) -> usize {
+    fn add(&mut self, entry: Entry, examples: &[&str]) {
+        let tokens = &entry.tokens;
+        if tokens.is_empty() {
+            return;
+        }
         let skip = self.header.skip(tokens);
-        let key = group_key(
-            tokens,
-            severity,
-            &self.header,
-            skip,
-            self.config.prefix_depth,
-        );
+        let key = group_key(&entry, &self.header, skip, self.config.prefix_depth);
         let bucket = self.groups.entry(key).or_default();
-        let is_wildcard = |t: &T| -> bool { t.as_ref() == WILDCARD };
-        let keep_apart = !bucket.merged && tokens.len() - skip <= SHORT_MESSAGE;
+        // Traces in one bucket have the same cause, so their messages differ only in values.
+        let keep_apart =
+            !bucket.merged && entry.trace.is_none() && tokens.len() - skip <= SHORT_MESSAGE;
         // Another `Drain` may have found too many variants of this message.
-        if keep_apart && tokens[skip..].iter().any(is_wildcard) {
+        if keep_apart && tokens[skip..].iter().any(|t| t == WILDCARD) {
             self.merge_variants(key);
-            return self.add_tokens(tokens, severity, count, first_line, examples);
+            return self.add(entry, examples);
         }
         let Drain {
             config, clusters, ..
@@ -237,7 +293,7 @@ impl Drain {
         let mut best: Option<(usize, f64)> = None;
         for &idx in &bucket.clusters {
             let template = &clusters[idx].template;
-            if template.len() != tokens.len() {
+            if template.len() != tokens.len() || clusters[idx].trace != entry.trace {
                 continue; // hash collision between buckets
             }
             if keep_apart && !same_words(&template[skip..], &tokens[skip..]) {
@@ -261,86 +317,128 @@ impl Drain {
                         *slot = WILDCARD.to_string();
                     }
                 }
-                c.count += count;
-                c.first_line = c.first_line.min(first_line);
+                c.count += entry.count;
+                c.lines += entry.lines;
+                c.first_line = c.first_line.min(entry.first_line);
                 for ex in examples {
                     if c.examples.len() >= config.max_examples {
                         break;
                     }
                     c.examples.push((*ex).to_string());
                 }
-                idx
+                match (&mut c.tally, entry.tally) {
+                    (Some(mine), Some(more)) => mine.merge(&more),
+                    (mine, more) => *mine = mine.take().or(more),
+                }
             }
             None => {
                 bucket.clusters.push(clusters.len());
                 let too_many = keep_apart && bucket.clusters.len() > MAX_VARIANTS;
                 clusters.push(Cluster {
-                    template: tokens
-                        .iter()
-                        .map(|t| {
-                            let t: &str = t.as_ref();
-                            t.to_string()
-                        })
-                        .collect(),
-                    count,
-                    first_line,
-                    flagged: severity.flagged,
-                    warning: severity.warning,
+                    template: tokens.iter().map(|t| t.to_string()).collect(),
+                    count: entry.count,
+                    lines: entry.lines,
+                    first_line: entry.first_line,
+                    flagged: entry.severity.flagged,
+                    warning: entry.severity.warning,
                     examples: examples
                         .iter()
                         .take(config.max_examples)
                         .map(|s| (*s).to_string())
                         .collect(),
-                    tally: None,
+                    tally: entry.tally,
+                    trace: entry.trace,
                 });
                 if too_many {
-                    return self.merge_variants(key);
+                    self.merge_variants(key);
                 }
-                self.clusters.len() - 1
             }
         }
     }
 
     /// Turn a bucket of short messages into a normal one, as if it had always been.
-    /// Returns the index of the cluster that its newest one joined.
-    fn merge_variants(&mut self, key: u64) -> usize {
+    fn merge_variants(&mut self, key: u64) {
         let bucket = self.groups.entry(key).or_default();
         bucket.merged = true;
-        let mut newest = 0;
         for idx in std::mem::take(&mut bucket.clusters) {
             let old = &mut self.clusters[idx];
             let c = Cluster {
                 template: std::mem::take(&mut old.template),
                 examples: std::mem::take(&mut old.examples),
                 tally: old.tally.take(),
+                trace: old.trace.take(),
                 ..*old
             };
             old.count = 0; // left out by `into_clusters`
-            newest = self.join(c);
+            self.add_cluster(c);
         }
-        newest
     }
 }
 
-/// The masked tokens of a line, plain text or JSON, and how bad it is.
-fn read(line: &str) -> (Vec<Cow<'_, str>>, Severity) {
-    match tokenize_json(line) {
-        // Field names can contain such words too, so only look at what is kept.
-        Some(tokens) => {
-            let severity = Severity::of(&tokens.join(" "));
-            (tokens, severity)
-        }
-        None => (tokenize(line), Severity::of(line)),
-    }
-}
-
-fn group_key<T: AsRef<str>>(
-    tokens: &[T],
+/// A log line, a stack trace, or a template that stands for many of either.
+struct Entry<'a> {
+    tokens: Vec<Cow<'a, str>>,
     severity: Severity,
-    header: &Header,
-    skip: usize,
-    depth: usize,
-) -> u64 {
+    count: u64,
+    lines: u64,
+    first_line: usize,
+    tally: Option<Tally>,
+    trace: Option<TraceKind>,
+}
+
+impl<'a> Entry<'a> {
+    fn read(line: &'a str, line_no: usize) -> Self {
+        let (tokens, severity, trace) = match read_json(line) {
+            // Field names can contain such words too, so only look at what is kept.
+            Some(json) => {
+                let mut severity = Severity::of(&json.tokens.join(" "));
+                severity.flagged |= json.trace.is_some();
+                (json.tokens, severity, json.trace)
+            }
+            None => (tokenize(line), Severity::of(line), None),
+        };
+        Entry {
+            tokens,
+            severity,
+            count: 1,
+            lines: 1,
+            first_line: line_no,
+            tally: None,
+            trace,
+        }
+    }
+
+    /// `lines` are those in which the trace was found.
+    fn from_trace(trace: &Trace, lines: &[&'a str], line_no: usize) -> Self {
+        let mut entry = Entry::read(trace.head.map_or("", |i| lines[i]), line_no);
+        if trace.head.is_none() {
+            entry.tokens = own(tokenize(&trace.prefix));
+        }
+        let words = trace.details.split_whitespace();
+        entry
+            .tokens
+            .extend(words.map(|w| Cow::Owned(mask_token(w).into_owned())));
+        if entry.tokens.is_empty() {
+            entry.tokens.push("(stack trace without a message)".into());
+        }
+        entry.severity.flagged |= trace.is_error;
+        let is_blank = |i: &&usize| lines[**i].trim().is_empty();
+        entry.lines = trace.lines.iter().filter(|i| !is_blank(i)).count() as u64;
+        entry.trace = Some(TraceKind {
+            types: trace.types.clone(),
+            location: trace.location.clone(),
+        });
+        entry
+    }
+}
+
+fn own(tokens: Vec<Cow<str>>) -> Vec<Cow<'static, str>> {
+    let own = |t: Cow<str>| Cow::Owned(t.into_owned());
+    tokens.into_iter().map(own).collect()
+}
+
+fn group_key(entry: &Entry, header: &Header, skip: usize, depth: usize) -> u64 {
+    let (tokens, severity) = (&entry.tokens, entry.severity);
     let mut h = Fnv::new();
     h.write(&[u8::from(severity.flagged), u8::from(severity.warning)]);
     for level in header.levels(tokens, skip) {
@@ -348,6 +446,14 @@ fn group_key<T: AsRef<str>>(
         h.write(&[0xff]);
     }
     h.write(&(tokens.len() as u64).to_le_bytes());
+    if let Some(trace) = &entry.trace {
+        // This says more than the first words, such as the name of the thread that crashed.
+        for part in [&trace.types, trace.location.as_deref().unwrap_or("")] {
+            h.write(part.as_bytes());
+            h.write(&[0xff]);
+        }
+        return h.finish();
+    }
     h.write(&header.path(tokens, skip, depth).to_le_bytes());
     h.finish()
 }
@@ -381,9 +487,7 @@ fn similarity<T: AsRef<str>>(template: &[String], tokens: &[T]) -> f64 {
 pub fn parse(text: &str, config: &Config) -> Vec<Cluster> {
     let header = Header::detect(&Sample::of(text), config.prefix_depth);
     let mut drain = Drain::with_header(config.clone(), Arc::new(header));
-    for (i, line) in text.lines().enumerate() {
-        drain.add_line(line, i + 1);
-    }
+    drain.add_lines(&text.lines().collect::<Vec<_>>(), 1);
     drain.into_clusters()
 }
 
@@ -399,9 +503,8 @@ pub fn parse_reader(input: impl Read + Seek + Send, config: &Config) -> io::Resu
     let sample = Sample::read(&mut blocks)?;
     parse_blocks(&mut blocks, &sample, config, |drain, block| {
         let first_line = block.first_line;
-        for (i, line) in block.into_text().lines().enumerate() {
-            drain.add_line(line, first_line + i + 1);
-        }
+        let text = block.into_text();
+        drain.add_lines(&text.lines().collect::<Vec<_>>(), first_line + 1);
     })
 }
 
@@ -417,9 +520,10 @@ pub(crate) fn parse_timed<R: Read + Seek + Send>(
     parse_blocks(blocks, sample, config, |drain, block| {
         let first_line = block.first_line;
         let mut clock = timeline.clock(block.index);
-        for (i, line) in block.into_text().lines().enumerate() {
-            drain.add_timed_line(line, first_line + i + 1, clock.read(line), slots);
-        }
+        let text = block.into_text();
+        let lines: Vec<&str> = text.lines().collect();
+        let moments: Vec<Moment> = lines.iter().map(|line| clock.read(line)).collect();
+        drain.add_timed_lines(&lines, first_line + 1, &moments, slots);
     })
 }
 
@@ -798,5 +902,74 @@ mod tests {
         let b = parse("INFO GET /x 2\n", &Config::default());
         assert_eq!(a[0].id(), b[0].id());
         assert_eq!(a[0].id().len(), 8);
+    }
+
+    /// Requests, with a crash after every few of them.
+    fn log_with_crashes(crashes: usize) -> String {
+        let mut text = String::new();
+        for i in 0..crashes {
+            for j in 0..i % 7 {
+                text.push_str(&format!("12:00:00 INFO GET /orders/{j} 200\n"));
+            }
+            text.push_str(&format!("12:00:00 ERROR order {i} failed\n"));
+            text.push_str(&format!("com.acme.OrderException: no order {i}\n"));
+            text.push_str("\tat java.util.Map.get(Map.java:7)\n");
+            // The rest of the stack depends on who called.
+            for j in 0..i % 40 {
+                text.push_str(&format!("\tat com.acme.Orders.step{j}(Orders.java:42)\n"));
+            }
+            text.push_str(&format!(
+                "Caused by: com.acme.DbException: timeout after {i} ms\n"
+            ));
+            text.push_str("\tat com.acme.Db.query(Db.java:88)\n\t... 9 more\n");
+        }
+        text
+    }
+
+    #[test]
+    fn a_crash_is_one_entry() {
+        let text = log_with_crashes(300);
+        // Small blocks, so that many of them would end inside a trace.
+        for chunk_lines in [100, 257, 1_000, 50_000] {
+            let config = Config {
+                chunk_lines,
+                ..Config::default()
+            };
+            for clusters in [parse(&text, &config), parse_parallel(&text, &config)] {
+                assert_eq!(clusters.len(), 2, "{:#?}", templates(&clusters));
+                let crash = clusters.iter().find(|c| c.flagged).unwrap();
+                assert_eq!(
+                    crash.template_string(),
+                    "<NUM>:<NUM>:<NUM> ERROR order <NUM> failed com.acme.OrderException: no \
+                     order <NUM> Caused by: com.acme.DbException: timeout after <NUM> ms"
+                );
+                assert_eq!(crash.location(), Some("com.acme.Db.query(Db.java:88)"));
+                assert_eq!((crash.count, crash.first_line), (300, 1));
+                assert_eq!(crash.examples[0].lines().count(), 6);
+                let lines: u64 = clusters.iter().map(|c| c.lines).sum();
+                assert_eq!(lines, text.lines().count() as u64);
+            }
+        }
+    }
+
+    #[test]
+    fn crashes_at_different_places_stay_apart() {
+        let crash = |line: usize, word: &str| {
+            format!(
+                "ValueError: {word}\n    at check (/app/a.js:{line}:1)\n    at run (/app/b.js:1:1)\n"
+            )
+        };
+        let text = [crash(1, "x"), crash(2, "x"), crash(1, "y")].concat();
+        let mut found: Vec<_> = parse(&text, &Config::default())
+            .iter()
+            .map(|c| (c.location().unwrap().to_string(), c.count, c.id()))
+            .collect();
+        found.sort();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(
+            (found[0].0.as_str(), found[0].1),
+            ("check (/app/a.js:1:1)", 2)
+        );
+        assert_ne!(found[0].2, found[1].2);
     }
 }

@@ -29,6 +29,7 @@ use crate::fnv::Fnv;
 use crate::json::tokenize_json;
 use crate::mask::tokenize;
 use crate::sample::Sample;
+use crate::trace;
 
 /// A header must be followed by lines of at least this many different lengths.
 const MIN_LENGTHS: usize = 3;
@@ -102,9 +103,10 @@ impl Header {
     /// Find the header of a log. `depth` is `Config::prefix_depth`.
     pub fn detect(sample: &Sample, depth: usize) -> Self {
         // JSON lines are left out, because they are already reduced to their level and message.
+        // So are most lines of a stack trace, because it is reduced to its first lines.
         let sample: Vec<Tokens> = sample
             .lines()
-            .filter(|line| tokenize_json(line).is_none())
+            .filter(|line| !trace::is_part(line) && tokenize_json(line).is_none())
             .map(tokenize)
             .filter(|tokens| !tokens.is_empty())
             .collect();
@@ -176,7 +178,7 @@ impl Header {
     }
 }
 
-fn is_level(token: &str) -> bool {
+pub(crate) fn is_level(token: &str) -> bool {
     let word = token.trim_matches(|c: char| !c.is_ascii_alphanumeric());
     LEVELS.iter().any(|l| l.eq_ignore_ascii_case(word))
 }

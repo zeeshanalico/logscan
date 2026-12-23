@@ -61,6 +61,7 @@ first seen at line 6
 - **Level:** `level`, `severity`, `lvl`, `levelname`, `loglevel`, `log.level` and similar names.
 - **Message:** `message`, `msg`, `event`, `log`, `body`, `text` and similar names, including those of Serilog, loguru, Rust's `tracing` and Google Cloud.
 - **Errors:** `err`, `error`, `exception`, `stack_trace` and similar fields are added to the pattern when they have a value.
+- **Stack traces:** a [stack trace](find-why-an-app-crashed.md) in one of these fields is reduced to its error and the line of code that caused it. This needs a version newer than 0.2.0.
 
 Other fields, such as a user id or duration, are left out of the pattern. A line without a message is grouped by all of its fields.
 

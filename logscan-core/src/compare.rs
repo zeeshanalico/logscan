@@ -18,7 +18,10 @@ use crate::blocks::Blocks;
 use crate::drain::{parse_timed, Cluster, Config};
 use crate::sample::Sample;
 use crate::stamp::SECOND;
-use crate::summary::{duration, fill, group_digits, tokens, truncate, SummaryOptions, MAX_CHARS};
+use crate::summary::{
+    duration, fill, group_digits, max_chars, short_example, tokens, truncate, write_location,
+    write_raw, SummaryOptions,
+};
 use crate::timeline::{LogError, Moment, Slots, Timeline};
 
 /// A pattern must have at least this many lines since then to count as more common.
@@ -44,6 +47,9 @@ pub struct Change {
     pub template: String,
     /// The lines contain an error-like word (error, panic, timeout, ...).
     pub flagged: bool,
+    /// For a stack trace, the line of code that caused the error.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
     /// Lines before the given time, and since then.
     pub before: u64,
     pub after: u64,
@@ -81,7 +87,12 @@ pub fn compare(
 ) -> Result<Comparison, LogError> {
     let (timeline, split, clusters) = parse_split(log, since, config)?;
 
-    let total = |slot: usize| clusters.iter().map(|c| counts(c)[slot]).sum();
+    let total = |slot: usize| {
+        clusters
+            .iter()
+            .filter_map(|c| Some(c.tally.as_ref()?.lines[slot]))
+            .sum()
+    };
     let period = |from, to, lines| Period {
         from: timeline.format(from),
         to: timeline.format(to),
@@ -104,7 +115,8 @@ pub fn compare(
         let change = Change {
             id: c.id(),
             flagged: c.flagged,
-            template: truncate(&c.template_string(), MAX_CHARS),
+            template: truncate(&c.template_string(), max_chars(c)),
+            location: c.location().map(str::to_string),
             before,
             after,
             ratio: (!is_new).then(|| after as f64 / (before as f64 * length_ratio)),
@@ -114,7 +126,7 @@ pub fn compare(
                 .map(|t| timeline.format(t.first))
                 .unwrap_or_default(),
             first_line: c.first_line,
-            example: c.examples.first().map(|e| truncate(e, MAX_CHARS)),
+            example: c.examples.first().map(|e| short_example(c, e)),
         };
         if is_new {
             new.push(change);
@@ -219,7 +231,8 @@ fn pick(
 
 fn cost(c: &Change) -> usize {
     let example = c.example.as_ref().map_or(0, |e| e.len() + 12);
-    tokens(c.template.len() + example + 84)
+    let location = c.location.as_ref().map_or(0, |l| l.len() + 18);
+    tokens(c.template.len() + example + location + 84)
 }
 
 /// Plain-text rendering for terminals and for pasting into an AI prompt.
@@ -259,6 +272,7 @@ pub fn render_comparison(c: &Comparison) -> String {
             if p.flagged { "!! " } else { "" },
             p.template
         );
+        write_location(&mut out, p.location.as_deref());
         write_example(&mut out, p);
     }
 
@@ -276,6 +290,7 @@ pub fn render_comparison(c: &Comparison) -> String {
             if p.flagged { "!! " } else { "" },
             p.template
         );
+        write_location(&mut out, p.location.as_deref());
         write_example(&mut out, p);
     }
 
@@ -331,14 +346,14 @@ pub fn examples_since(
     Ok(clusters.iter().find(|c| c.id() == id).map(|c| {
         let [before, after] = counts(c);
         let mut out = format!(
-            "[{}] {after}x since {}, {before}x before  {}\n\n",
+            "[{}] {after}x since {}, {before}x before  {}\n",
             c.id(),
             timeline.format(split),
             c.template_string(),
         );
-        for example in &c.examples {
-            out.push_str(&format!("  {example}\n"));
-        }
+        write_location(&mut out, c.location());
+        out.push('\n');
+        write_raw(&mut out, &c.examples);
         out
     }))
 }

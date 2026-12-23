@@ -26,10 +26,12 @@ use std::borrow::Cow;
 
 use serde_json::Value;
 
+use crate::drain::TraceKind;
 use crate::mask::mask_token;
 use crate::prefix::{self, Names};
 use crate::stamp::{self, Stamp};
 use crate::summary::looks_like_error;
+use crate::trace;
 
 /// Fields that hold the level, best first. Names are compared in lowercase.
 const LEVEL_FIELDS: &[&str] = &[
@@ -120,10 +122,25 @@ const MAX_NESTING: usize = 3;
 struct Field {
     path: String,
     value: Value,
+    /// This was a stack trace, and now is only its error.
+    is_trace: bool,
+}
+
+/// What is left of a JSON line.
+pub(crate) struct JsonLine {
+    /// Masked.
+    pub tokens: Vec<Cow<'static, str>>,
+    /// Set if one of the fields has a stack trace.
+    pub trace: Option<TraceKind>,
 }
 
 /// Masked tokens for a line that is a JSON object, or `None` if it should be read as text.
 pub(crate) fn tokenize_json(line: &str) -> Option<Vec<Cow<'static, str>>> {
+    read_json(line).map(|json| json.tokens)
+}
+
+/// Read a line that is a JSON object. `None` if it should be read as text.
+pub(crate) fn read_json(line: &str) -> Option<JsonLine> {
     let (_, mut fields) = parse_line(line)?;
     let mut message = take_message(&mut fields);
     for _ in 0..MAX_NESTING {
@@ -137,6 +154,7 @@ pub(crate) fn tokenize_json(line: &str) -> Option<Vec<Cow<'static, str>>> {
     }
 
     let level = take_level(&mut fields).unwrap_or_default();
+    let trace = take_trace(&mut message, &mut fields);
     // Sorted, so that the order the logger wrote the fields in doesn't matter.
     fields.sort_by(|a, b| a.path.cmp(&b.path));
     let (signals, rest): (Vec<Field>, Vec<Field>) = fields.into_iter().partition(is_error_signal);
@@ -161,7 +179,51 @@ pub(crate) fn tokenize_json(line: &str) -> Option<Vec<Cow<'static, str>>> {
     if message.is_none() {
         push_fields(&rest, &mut tokens);
     }
-    (!tokens.is_empty()).then_some(tokens)
+    (!tokens.is_empty()).then_some(JsonLine { tokens, trace })
+}
+
+/// If the message or a field has a stack trace, leave only its error there.
+fn take_trace(message: &mut Option<String>, fields: &mut Vec<Field>) -> Option<TraceKind> {
+    let in_message = message.as_deref().and_then(split_trace);
+    let (text, kind) = match in_message {
+        Some((text, kind)) => {
+            *message = Some(text.clone());
+            (text, kind)
+        }
+        None => {
+            let (i, text, kind) = fields.iter().enumerate().find_map(|(i, field)| {
+                let (text, kind) = split_trace(field.value.as_str()?)?;
+                Some((i, text, kind))
+            })?;
+            fields[i].value = Value::String(text.clone());
+            fields[i].is_trace = true;
+            (text, kind)
+        }
+    };
+    // Many loggers write the type and the message of the error in fields of their own, too.
+    fields.retain(|f| f.is_trace || !f.value.as_str().is_some_and(|s| text.contains(s)));
+    Some(kind)
+}
+
+/// The text of a field without its stack trace.
+fn split_trace(text: &str) -> Option<(String, TraceKind)> {
+    if !text.contains('\n') {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let trace = trace::find(&lines).into_iter().next()?;
+    let before = lines.first().filter(|_| trace.lines[0] > 0);
+    let text = match before {
+        Some(first) => format!("{first} {}", trace.headline(&lines)),
+        None => trace.headline(&lines),
+    };
+    Some((
+        text,
+        TraceKind {
+            types: trace.types,
+            location: trace.location,
+        },
+    ))
 }
 
 /// Is the line a JSON object that [`tokenize_json`] understands?
@@ -231,7 +293,11 @@ fn flatten(path: String, value: Value, out: &mut Vec<Field>) {
                 flatten(path.clone(), v, out);
             }
         }
-        value => out.push(Field { path, value }),
+        value => out.push(Field {
+            path,
+            value,
+            is_trace: false,
+        }),
     }
 }
 
@@ -286,6 +352,9 @@ fn level_name(value: &Value) -> Option<String> {
 
 /// Does this field say that something went wrong, whatever the level claims?
 fn is_error_signal(field: &Field) -> bool {
+    if field.is_trace {
+        return true;
+    }
     let named_error = || field.path.split('.').any(|key| ERROR_FIELDS.contains(&key));
     match &field.value {
         Value::String(s) => looks_like_error(s) || (named_error() && !is_nothing(s)),
@@ -493,5 +562,37 @@ mod tests {
         ] {
             assert!(tokenize_json(line).is_none(), "line {line}");
         }
+    }
+
+    #[test]
+    fn a_stack_trace_in_a_field_is_reduced_to_its_error() {
+        let stack =
+            r"TypeError: x is null\n    at Array.map (<anonymous>)\n    at load (/app/a.js:4:2)";
+        let java = r"java.io.IOException: closed\n\tat com.acme.Db.run(Db.java:8)\n";
+        for (line, expected, location) in [
+            (
+                format!(
+                    r#"{{"level":50,"msg":"request 7 failed","err":{{"type":"TypeError","message":"x is null","stack":"{stack}"}}}}"#
+                ),
+                "error request <NUM> failed err.stack=TypeError: x is null",
+                "load (/app/a.js:4:2)",
+            ),
+            (
+                format!(r#"{{"level":"ERROR","message":"save failed\n{java}"}}"#),
+                "ERROR save failed java.io.IOException: closed",
+                "com.acme.Db.run(Db.java:8)",
+            ),
+            (
+                format!(r#"{{"level":"WARN","message":"retry","stack_trace":"{java}"}}"#),
+                "WARN+error retry stack_trace=java.io.IOException: closed",
+                "com.acme.Db.run(Db.java:8)",
+            ),
+        ] {
+            let json = read_json(&line).unwrap();
+            assert_eq!(json.tokens.join(" "), expected);
+            assert_eq!(json.trace.unwrap().location.as_deref(), Some(location));
+        }
+        let plain = read_json(r#"{"level":"info","msg":"two\nlines"}"#).unwrap();
+        assert_eq!(plain.trace, None);
     }
 }
