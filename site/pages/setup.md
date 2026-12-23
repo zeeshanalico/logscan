@@ -155,7 +155,7 @@ The server only reads files, but it can read any file your user account can.
 holds logscan to your `PATH`. Cargo uses `~/.cargo/bin`.
 
 **The summary leaves patterns out.** Raise the limit, for example `--max-tokens 5000`. The default is
-2000.
+3000.
 
 **`no pattern with id`.** Run `summarize` again and copy an id from its output. If you used
 `--similarity`, pass the same value to `show`.

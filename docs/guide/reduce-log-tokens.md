@@ -10,10 +10,10 @@ These are the two logs used in this guide:
 
 | Log | Lines | Tokens if pasted whole | Tokens in the summary |
 |---|---|---|---|
-| Sample web service log | 1,000,000 | about 17,000,000 | about 310 |
-| Real SSH server log | 2,000 | about 56,000 | about 1,010 |
+| Sample web service log | 1,000,000 | about 30,000,000 | about 490 |
+| Real SSH server log | 2,000 | about 85,000 | about 1,500 |
 
-These are estimates that count one token for every four characters. The real number depends on the AI model, and text full of numbers and ids usually takes more.
+These were measured with the tokenizer of GPT-4o, the first log on a part of it. The number depends on the AI model. logscan itself estimates one token for every 2.5 characters, because text full of numbers and ids takes more tokens than plain English.
 
 ## Paste a summary into a chat
 
@@ -35,11 +35,11 @@ An AI agent that can run tools doesn't need the copying. See [Use logscan with C
 
 ## Choose a token budget
 
-`--max-tokens` sets the approximate size of the summary. The default is 2,000. If not everything fits, logscan gives up to half of the space to the most frequent patterns, then lists errors, rare ones first, then other rare lines, and tells you how many it left out:
+`--max-tokens` sets the approximate size of the summary. The default is 3,400. If not everything fits, logscan gives up to half of the space to the most frequent patterns, then lists errors, rare ones first, then other rare lines, and tells you how many it left out:
 
 ```console
-$ logscan summarize app.log --max-tokens 200
-1,000,000 lines -> 9 patterns (showing 5, ~193 tokens)
+$ logscan summarize app.log --max-tokens 350
+1,000,000 lines -> 9 patterns (showing 5, ~350 tokens)
 
 Most frequent:
   [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>

@@ -36,7 +36,7 @@ enum Command {
         /// Log file to read ("-" for stdin)
         file: PathBuf,
         /// Approximate maximum size of the output, in LLM tokens
-        #[arg(long, default_value_t = 2_000)]
+        #[arg(long, default_value_t = SummaryOptions::default().max_tokens)]
         max_tokens: usize,
         /// Print JSON instead of text
         #[arg(long)]
@@ -62,7 +62,7 @@ enum Command {
         #[arg(long, value_name = "TIME")]
         since: String,
         /// Approximate maximum size of the output, in LLM tokens
-        #[arg(long, default_value_t = 2_000)]
+        #[arg(long, default_value_t = SummaryOptions::default().max_tokens)]
         max_tokens: usize,
         /// Print JSON instead of text
         #[arg(long)]

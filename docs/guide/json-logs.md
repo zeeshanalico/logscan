@@ -22,7 +22,7 @@ plain text line from a startup script
 
 ```console
 $ logscan summarize app.jsonl
-9 lines -> 6 patterns (showing 6, ~204 tokens)
+9 lines -> 6 patterns (showing 6, ~377 tokens)
 
 Most frequent:
   [4f293df6]           3x  33.3%  info job <NUM> done

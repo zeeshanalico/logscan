@@ -16,7 +16,7 @@ curl -O https://raw.githubusercontent.com/logpai/loghub/master/OpenSSH/OpenSSH_2
 
 ```console
 $ logscan summarize OpenSSH_2k.log
-2,000 lines -> 24 patterns (showing 24, ~914 tokens)
+2,000 lines -> 24 patterns (showing 24, ~1570 tokens)
 
 Most frequent:
   [3720fce1]         414x  20.7%  <MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]: Received disconnect from <IP>: <NUM>: <*> <*> <*>
