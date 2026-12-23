@@ -1,0 +1,118 @@
+@font-face{font-family:Archivo;src:url(fonts/archivo.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url(fonts/jetbrains-mono.woff2) format("woff2");font-weight:100 800;font-display:swap}
+
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#fff,#0e0e0e);
+  --ink:light-dark(#111,#f2f2f2);
+  --muted:light-dark(#5c5c5c,#a8a8a8);
+  --soft:light-dark(#efefef,#1f1f1f);
+  --line:light-dark(#cfcfcf,#3a3a3a);
+  --red:light-dark(#e4002b,#ff4d63);
+  --side:max(5vw,16px,calc(50vw - 620px));
+}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+h1,h2,h3{font-stretch:112%;font-weight:800;line-height:1.08;letter-spacing:-.015em;margin:0;text-wrap:balance}
+h1{font-size:clamp(33px,5vw,52px)}
+h2{font-size:clamp(26px,3.4vw,38px)}
+h3{font-size:19px;line-height:1.25;letter-spacing:0}
+p{margin:0;max-width:66ch;text-wrap:pretty}
+a{color:inherit;text-underline-offset:3px}
+a:hover{color:var(--red)}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+code,pre{font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;font-variant-ligatures:none}
+code{font-size:.88em;overflow-wrap:anywhere}
+pre{margin:0;font-size:14px;line-height:1.6;overflow-x:auto;background:var(--soft);padding:16px 18px}
+pre code{font-size:inherit;overflow-wrap:normal}
+.scroll{overflow-x:auto}
+.skip{position:absolute;left:-999px}
+.skip:focus{left:8px;top:8px;background:var(--bg);padding:8px;z-index:1}
+
+header,footer,.band,.doc{padding-inline:var(--side)}
+header{display:flex;justify-content:space-between;align-items:center;gap:16px;border-top:10px solid var(--ink);padding-block:8px}
+header a{text-decoration:none;display:inline-flex;align-items:center;min-height:44px}
+header nav{display:flex;gap:clamp(16px,3vw,32px)}
+header [aria-current]{text-decoration:underline;text-decoration-thickness:2px}
+.name{font-weight:800;font-stretch:112%;font-size:21px}
+
+.band{padding-block:clamp(44px,6vw,84px);border-top:1px solid var(--line)}
+.cols{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:24px clamp(24px,5vw,72px);align-items:start}
+.stack>*+*{margin-top:18px}
+.copybox{position:relative}
+.copybox pre{padding-right:92px}
+.copybox button{position:absolute;top:8px;right:8px;min-height:40px;padding:0 12px;border:0;background:var(--ink);color:var(--bg);font:600 14px Archivo,sans-serif;cursor:pointer}
+.copybox button:hover{background:var(--red);color:var(--bg)}
+
+/* Home: the log drawn as bands, one per pattern */
+.hero{padding:clamp(20px,3.5vw,44px) var(--side) 0}
+.intro{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:20px clamp(24px,5vw,72px);align-items:start}
+.log{margin:clamp(24px,3vw,40px) 0 0}
+.log div{display:grid;grid-template-columns:clamp(84px,15vw,170px) minmax(0,1fr);margin-right:calc(-1*var(--side));margin-top:4px;align-items:center}
+.log b{font-stretch:112%;font-weight:800;font-size:clamp(16px,2vw,22px);font-variant-numeric:tabular-nums;line-height:1}
+.log div:first-child b{font-size:clamp(17px,2.6vw,34px)}
+.log span{display:flex;align-items:center;height:var(--h);background:var(--ink);color:var(--bg);padding-left:12px;overflow:hidden}
+.log code{font-size:13px;white-space:nowrap}
+.log .rare b,.log .rare code{color:var(--red)}
+.log .rare{margin-top:9px;align-items:end}
+.log svg{display:block;width:100%;height:16px;background:var(--soft);fill:var(--red)}
+.log p{max-width:none}
+.log p code{display:block;overflow:hidden;text-overflow:ellipsis;padding-right:16px}
+figcaption{color:var(--muted);font-size:15px;margin:16px 0 clamp(32px,4vw,56px);max-width:80ch}
+
+.out{margin-top:clamp(28px,4vw,44px)}
+.out .hit{color:var(--red);font-weight:700}
+.turn{display:grid;gap:4px}
+.turn pre+p{margin-top:14px}
+.turn pre:not(:first-of-type){margin-top:0}
+mark{background:none;color:inherit;border-bottom:2px solid var(--red)}
+.bars{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 16px;align-items:center;margin:0}
+.bars dd{margin:0;display:flex;align-items:center;gap:12px;white-space:nowrap}
+.bars i{height:36px;background:var(--ink);width:var(--w)}
+.bars b{font-stretch:112%;font-size:clamp(20px,2.6vw,30px)}
+.small{color:var(--muted);font-size:15px}
+.qa{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px clamp(24px,5vw,72px);margin-top:32px}
+.qa p{margin-top:8px}
+.end{background:#e4002b;color:#fff;border:0}
+.end a:hover{color:#fff;text-decoration-thickness:3px}
+.end pre{background:#fff;color:#111}
+.end .copybox button{background:#111;color:#fff}
+.end :focus-visible{outline-color:#fff}
+
+/* Setup and guide */
+.doc{padding-block:clamp(28px,4vw,56px) clamp(48px,7vw,96px);border-top:1px solid var(--line)}
+.doc.with-side{display:grid;grid-template-columns:230px minmax(0,1fr);gap:clamp(32px,5vw,72px);align-items:start}
+article{max-width:780px}
+article>*+*{margin-top:18px}
+article h2{font-size:clamp(23px,2.6vw,29px);margin-top:48px}
+article h3{margin-top:32px}
+article ul,article ol{padding-left:24px;margin-bottom:0}
+article li+li{margin-top:6px}
+article li>pre,article li>.copybox{margin-top:10px}
+article :not(pre)>code{background:var(--soft);padding:.1em .3em}
+article img{max-width:100%;height:auto}
+article hr{border:0;border-top:1px solid var(--line)}
+blockquote{margin-inline:0;padding:14px 18px;background:var(--soft)}
+table{border-collapse:collapse;width:100%;font-size:16px}
+th,td{text-align:left;vertical-align:top;padding:10px 16px 10px 0;border-bottom:1px solid var(--line)}
+th{border-bottom:2px solid var(--ink)}
+.side ul{list-style:none;margin:0;padding:0}
+.side a{display:block;padding:9px 0;text-decoration:none;border-bottom:1px solid var(--line);line-height:1.35}
+.side [aria-current]{font-weight:700}
+.next{margin-top:48px;padding-top:18px;border-top:2px solid var(--ink)}
+
+footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 32px;padding-block:28px;font-size:15px;border-top:1px solid var(--line)}
+footer p:last-child{display:flex;flex-wrap:wrap;gap:4px 20px}
+.page-home footer{border:0}
+
+@media(max-width:820px){
+  .intro,.cols,.qa,.doc.with-side{grid-template-columns:minmax(0,1fr)}
+  .side{order:1;border-top:2px solid var(--ink);padding-top:8px}
+}
+@media(max-width:600px){
+  pre{font-size:13px}
+  .copybox{display:flex;flex-direction:column}
+  .copybox pre{padding-right:18px}
+  .copybox button{position:static;align-self:stretch}
+}

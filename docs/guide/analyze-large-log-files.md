@@ -1,0 +1,127 @@
+---
+title: How to analyze a large log file from the command line
+order: 2
+---
+# How to analyze a large log file
+
+To analyze a log file that is too big to read, run `logscan summarize app.log`. It groups every line into patterns, counts them, and prints the common ones and the rare ones on one screen.
+
+## Try it on a sample log
+
+logscan can write a realistic test log with an incident hidden in it, so you can try it before using your own. This one has a million lines and takes about 65 MB:
+
+```console
+$ logscan generate app.log
+wrote 1000000 lines to app.log
+$ logscan summarize app.log
+1,000,000 lines -> 9 patterns (showing 9, ~310 tokens)
+
+Most frequent:
+  [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
+  [fac50b21]      99,799x  10.0%  <ID>:<NUM>:<NUM> INFO http POST /api/orders <NUM> <NUM> user_id=<NUM>
+  [b67d3590]      79,152x   7.9%  <ID>:<NUM>:<NUM> DEBUG cache hit <*>
+  [dd2ca0fc]      49,659x   5.0%  <ID>:<NUM>:<NUM> INFO worker job <NUM> completed in <NUM>
+  [2c7dacec]      39,913x   4.0%  <ID>:<NUM>:<NUM> WARN http GET /api/search <NUM> rate limited ip=<IP>
+  [1523cc92]      29,982x   3.0%  <ID>:<NUM>:<NUM> INFO db pool stats active=<NUM> idle=<NUM>
+  [31d6dd9b]       6,659x   0.7%  !! <ID>:<NUM>:<NUM> ERROR db query timeout after <NUM> on pool <ID>
+
+Rare (possible anomalies):
+  [6edb4516]           1x  first at line 333,334  !! <ID>:<NUM>:<NUM> ERROR auth failed to refresh token: connection refused (upstream=<IP>:<NUM>)
+      e.g. 2026-12-04T14:38:53.331Z ERROR auth failed to refresh token: connection refused (upstream=10.0.4.17:8443)
+  [fd02fdbe]           3x  first at line 609,836  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
+      e.g. 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
+
+Drill down: logscan show app.log <id>
+```
+
+## How to read the summary
+
+The first line says that 1,000,000 lines became 9 patterns, that all 9 are shown, and that the summary is about 310 tokens long.
+
+Each pattern line has the same parts:
+
+| Part | Example | Meaning |
+|---|---|---|
+| Id | `[31d6dd9b]` | Pass this to `logscan show` to see the real lines |
+| Count | `6,659x` | How many lines match |
+| Share | `0.7%` | Share of all lines. Rare patterns show the first line number instead |
+| `!!` | `!!` | The pattern contains a word such as error, fatal, panic, exception, fail, timeout, refused, denied, critical or abort |
+| Pattern | `ERROR db query timeout after <NUM>` | The line, with the parts that change replaced |
+
+The replaced parts are:
+
+| Placeholder | Stands for | Example |
+|---|---|---|
+| `<NUM>` | A number, with or without a short unit | `42`, `12ms`, `1,204` |
+| `<IP>` | An IPv4 address | `10.0.4.17` |
+| `<HEX>` | A hex value or UUID, or a date such as `2026-12-04` | `0x7ffee4a1` |
+| `<ID>` | Any other text with a digit in it | `replica-3` |
+| `<*>` | A word that differs between the lines in the group | `root`, `admin` |
+
+So the `<ID>:<NUM>:<NUM>` at the start of each pattern above is the timestamp, such as `2026-12-04T15:11:08.845Z`.
+
+**Most frequent** is what the system normally does. **Rare** lists patterns that make up less than 0.1% of the log, those marked `!!` first, each with a real example line. Start there when you investigate a problem. Logs of 1,000 lines or fewer have no rare section, because even one line is more than 0.1%.
+
+## See the lines behind a pattern
+
+Copy an id from the summary:
+
+```console
+$ logscan show app.log fd02fdbe
+[fd02fdbe] 3x  <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
+first seen at line 609836
+
+  2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
+  2026-12-04T15:49:46.083Z FATAL worker panic: index out of range at src/handler.rs:88
+  2026-12-04T15:50:33.515Z FATAL worker panic: index out of range at src/handler.rs:88
+```
+
+`show` prints the first 5 matching lines. Use `-n` for more:
+
+```console
+$ logscan show app.log 31d6dd9b -n 3
+[31d6dd9b] 6659x  <ID>:<NUM>:<NUM> ERROR db query timeout after <NUM> on pool <ID>
+first seen at line 600001
+
+  2026-12-04T15:10:00.000Z ERROR db query timeout after 5042ms on pool replica-3
+  2026-12-04T15:10:00.014Z ERROR db query timeout after 5246ms on pool replica-2
+  2026-12-04T15:10:00.049Z ERROR db query timeout after 5120ms on pool replica-1
+```
+
+The database timeouts begin at line 600,001. To read what happened just before, print that part of the file:
+
+```console
+$ sed -n '599998,600002p' app.log
+2026-12-04T15:09:59.979Z INFO  db pool stats active=31 idle=15
+2026-12-04T15:09:59.986Z INFO  http GET /api/users/88009 200 60ms
+2026-12-04T15:09:59.993Z INFO  http GET /api/users/37517 200 15ms
+2026-12-04T15:10:00.000Z ERROR db query timeout after 5042ms on pool replica-3
+2026-12-04T15:10:00.007Z INFO  http GET /api/users/90388 200 16ms
+```
+
+## Read logs from a pipe
+
+Use `-` as the file name to read from another command:
+
+```bash
+journalctl -u nginx --since today | logscan summarize -
+docker logs my-app 2>&1 | logscan summarize -
+kubectl logs deploy/my-app | logscan summarize -
+zcat app.log.gz | logscan summarize -
+tail -n 100000 app.log | logscan summarize -
+```
+
+logscan doesn't keep what it read, so `show` needs the same input again. It is easier to save the log to a file first:
+
+```bash
+docker logs my-app > my-app.log 2>&1
+logscan summarize my-app.log
+```
+
+It also waits for the input to end, so it can't follow a live log such as `tail -f`.
+
+## How big a file can it handle?
+
+logscan reads the whole file into memory, so the file has to fit in your free RAM. On a cloud machine with 4 virtual CPUs, grouping the million-line log above took less than half a second. Add `--stats` to see the time for yours. For a file that doesn't fit, summarize part of it with `tail` or `split`.
+
+Next: [find errors in a real log](find-errors-in-a-log.md).

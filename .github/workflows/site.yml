@@ -1,0 +1,45 @@
+name: Site
+
+# Builds the website on every change to it, and publishes it to GitHub Pages from main.
+# Needs Settings > Pages > Source set to "GitHub Actions" once.
+on:
+  push:
+    branches: [main]
+    paths: [site/**, docs/**, Cargo.toml, .github/workflows/site.yml]
+  pull_request:
+    paths: [site/**, docs/**, Cargo.toml, .github/workflows/site.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -r site/requirements.txt
+      - run: python site/build.py
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: site/dist
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

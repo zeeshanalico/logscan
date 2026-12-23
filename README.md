@@ -8,19 +8,21 @@ line into a *pattern*, then prints a summary that fits a token budget and always
 lines where incidents hide.
 
 ```text
-$ logscan summarize app.log --max-tokens 600
-1,000,000 lines -> 9 patterns (showing 9, ~420 tokens)
+$ logscan summarize app.log
+1,000,000 lines -> 9 patterns (showing 9, ~310 tokens)
 
 Most frequent:
-  [1c9e04a2]     699,812x  70.0%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
+  [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
   ...
 
 Rare (possible anomalies):
-  [7b31f0de]           3x  first at line 641,207  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
-      e.g. 2026-12-04T15:14:48.449Z FATAL worker panic: index out of range at src/handler.rs:88
   ...
+  [fd02fdbe]           3x  first at line 609,836  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
+      e.g. 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
 ```
-*(Illustrative output. Run the commands below to get real numbers.)*
+
+**[Read the user guide](docs/guide/README.md)** to analyze a large log file, find errors in a real one,
+reduce log tokens for Claude or ChatGPT, connect an AI agent, or look up an option.
 
 ## Install
 
@@ -28,6 +30,22 @@ Rare (possible anomalies):
 cargo install logscan-cli   # installs the `logscan` command
 cargo install logscan-mcp   # optional: the MCP server for AI agents
 ```
+
+## Claude Code plugin
+
+The easiest way to use logscan with Claude Code. You don't need Rust:
+
+```bash
+claude plugin marketplace add zeeshanalico/logscan
+claude plugin install logscan@logscan
+```
+
+> **Not ready yet:** the plugin installs today, but its log tools work only once the first GitHub release
+> with downloads is out. Until then, install the server with Cargo as shown [below](#use-it-from-an-ai-agent-mcp).
+
+Then start a new session and ask *"why did my app crash?"*. The plugin connects the server described
+[below](#use-it-from-an-ai-agent-mcp) and tells Claude when to use it.
+[More about the plugin](plugins/logscan/README.md).
 
 ## Quick start
 
@@ -135,10 +153,10 @@ level and message, whatever the spacing or field order:
 
 | Input | Sequential | Parallel | Speedup |
 |---|---|---|---|
-| 1M lines, 64.7 MiB (synthetic) | 784 ms (82 MiB/s) | 268 ms (242 MiB/s) | 2.9x |
+| 1M lines, 64.7 MiB (synthetic) | 1,010 ms (64 MiB/s) | 372 ms (174 MiB/s) | 2.7x |
 
-Median of 40 runs per mode, alternating between the two. Individual runs ranged from 601 to 1,200 ms
-sequential and from 219 to 353 ms parallel. Times cover parsing only, not reading the file or
+logscan 0.1.1, median of 40 runs per mode, alternating between the two. Individual runs ranged from 828 to 1,570 ms
+sequential and from 300 to 458 ms parallel. Times cover parsing only, not reading the file or
 printing the summary.
 
 **Machine:** cloud VM with 4 vCPUs (Intel Xeon @ 2.10GHz) and 15 GiB RAM, Ubuntu 24.04, Rust 1.97.0.
@@ -169,4 +187,7 @@ There is also a criterion benchmark on a different 500k-line input: `cargo bench
 logscan-core/   library: masking, Drain, summaries (+ criterion benches)
 logscan-cli/    the `logscan` binary
 logscan-mcp/    the `logscan-mcp` binary: MCP server for AI agents
+plugins/        the Claude Code plugin, listed in .claude-plugin/marketplace.json
+mcpb/           packs the server builds into the file that the plugin downloads
+docs/guide/     user guide
 ```
