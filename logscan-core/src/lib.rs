@@ -6,7 +6,7 @@
 //! <ID>:<NUM>:<NUM> ERROR db query timeout after <NUM> on pool <ID>
 //! ```
 //!
-//! Pipeline:
+//! Pipeline, for text that [`decode`] can make from the raw bytes of a file:
 //! 1. [`mask`]: replace variable-looking tokens (numbers, IPs, hex ids) with placeholders.
 //!    A line that is a JSON object is first reduced to its level and message.
 //! 2. [`drain`]: group masked lines into templates with the Drain algorithm, ignoring the
@@ -15,6 +15,7 @@
 //! 3. [`summary`]: pick the patterns that matter most and fit them into a token budget,
 //!    so the output can be handed to an AI agent with a limited context window.
 
+mod decode;
 pub mod drain;
 mod fnv;
 mod header;
@@ -22,6 +23,7 @@ mod json;
 pub mod mask;
 pub mod summary;
 
+pub use decode::decode;
 pub use drain::{parse, parse_parallel, Cluster, Config, Drain, WILDCARD};
 pub use summary::{
     normalize_id, render_examples, render_text, summarize, Pattern, Summary, SummaryOptions,

@@ -1,5 +1,5 @@
 # Builds the ready-made downloads. To release, push a tag that matches the version in Cargo.toml:
-#   git tag v0.1.1 && git push origin v0.1.1
+#   git tag v0.1.2 && git push origin v0.1.2
 # Pull requests that touch the build run everything except the last job, so nothing is published.
 name: Release
 

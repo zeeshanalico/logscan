@@ -6,7 +6,8 @@ use std::fs;
 
 use anyhow::{bail, Context, Result};
 use logscan_core::{
-    normalize_id, parse_parallel, render_examples, render_text, summarize, Config, SummaryOptions,
+    decode, normalize_id, parse_parallel, render_examples, render_text, summarize, Config,
+    SummaryOptions,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -173,7 +174,5 @@ fn read_log(path: &str) -> Result<String> {
         bail!("{path} is not a regular file");
     }
     let bytes = fs::read(path).with_context(|| format!("reading {path}"))?;
-    // Logs sometimes contain invalid UTF-8; replace it instead of failing.
-    Ok(String::from_utf8(bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+    Ok(decode(bytes))
 }

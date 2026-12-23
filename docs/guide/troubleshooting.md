@@ -70,17 +70,17 @@ logscan treats every line separately, so each line of a stack trace becomes its 
 
 ## The summary is garbled, or errors have no `!!`
 
-The file is probably UTF-16, which logscan can't read properly. This is common for files saved by Windows tools, including `>` in Windows PowerShell 5.1. Convert it:
+The file is probably UTF-16, which is common for files saved by Windows tools, including `>` in Windows PowerShell 5.1. Check `logscan --version` first: 0.1.2 and newer read these files, so [update](install.md#update-or-remove-it) if yours is older.
+
+logscan recognizes UTF-16 by the marker (BOM) that Windows tools put at the start of the file. If a file has no marker, for example because it is only a part of a larger one, convert it:
 
 ```bash
-iconv -f UTF-16 -t UTF-8 app.log > app-utf8.log
+iconv -f UTF-16LE -t UTF-8 app.log > app-utf8.log
 ```
-
-On Windows, see [Save command output as UTF-8](windows.md#save-command-output-as-utf-8).
 
 ## The "Drill down" command fails
 
-If the path of your log contains a space, put quotes around it. The suggested command leaves them out:
+Replace `<id>` with an id from the summary, such as `31d6dd9b`. If the path of your log contains a space, it needs quotes. Versions before 0.1.2 leave them out of the suggested command, so add them yourself or [update](install.md#update-or-remove-it):
 
 ```bash
 logscan show "my app/app.log" 31d6dd9b
@@ -88,7 +88,7 @@ logscan show "my app/app.log" 31d6dd9b
 
 ## `failed printing to stdout`
 
-logscan prints this crash message when the program it is piped into stops early, as `head` can. Your log is not affected, and what was printed before it is still correct. To avoid it, save the summary to a file first.
+Versions before 0.1.2 print this crash message when the program they are piped into stops early, as `head` can. Your log is not affected, and what was printed before it is still correct. [Update](install.md#update-or-remove-it) to get rid of it.
 
 ## It uses too much memory or gets killed
 

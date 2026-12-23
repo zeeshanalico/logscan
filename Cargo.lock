@@ -599,18 +599,19 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "logscan-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
  "logscan-core",
  "mimalloc",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
 name = "logscan-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "criterion",
  "rayon",
@@ -620,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "logscan-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "logscan-core",

@@ -1,16 +1,17 @@
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use logscan_core::{
-    normalize_id, parse, parse_parallel, render_examples, render_text, summarize, Config,
+    decode, normalize_id, parse, parse_parallel, render_examples, render_text, summarize, Config,
     SummaryOptions,
 };
 
 mod generate;
+mod quote;
 
 // The static Linux downloads use musl, whose own allocator is very slow when many threads allocate.
 #[cfg(target_env = "musl")]
@@ -105,10 +106,13 @@ fn main() -> Result<()> {
                 },
             );
             if json {
-                println!("{}", serde_json::to_string_pretty(&summary)?);
+                print_out(&format!("{}\n", serde_json::to_string_pretty(&summary)?))?;
             } else {
-                print!("{}", render_text(&summary));
-                println!("\nDrill down: logscan show {} <id>", file.display());
+                print_out(&format!(
+                    "{}\nDrill down: logscan show {} <id>\n",
+                    render_text(&summary),
+                    quote::for_shell(&file.to_string_lossy())
+                ))?;
             }
             if stats {
                 let mb = text.len() as f64 / 1_048_576.0;
@@ -138,7 +142,7 @@ fn main() -> Result<()> {
             let Some(c) = clusters.iter().find(|c| c.id() == id) else {
                 bail!("no pattern with id {id}; run `logscan summarize` to list ids");
             };
-            print!("{}", render_examples(c));
+            print_out(&render_examples(c))?;
         }
         Command::Generate { out, lines, seed } => {
             generate::write_sample(&out, lines, seed)
@@ -147,6 +151,16 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Like `print!`, but without its panic when the reader has closed the pipe, as `head` does once
+/// it has enough. That is not an error, so the rest of the output is dropped.
+fn print_out(text: &str) -> Result<()> {
+    let mut out = io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
+        result => result.context("writing the output"),
+    }
 }
 
 fn config_with(similarity: f64) -> Result<Config> {
@@ -167,7 +181,5 @@ fn read_input(path: &Path) -> Result<String> {
     } else {
         fs::read(path).with_context(|| format!("reading {}", path.display()))?
     };
-    // Logs sometimes contain invalid UTF-8; replace it instead of failing.
-    Ok(String::from_utf8(bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+    Ok(decode(bytes))
 }

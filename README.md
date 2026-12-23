@@ -147,6 +147,7 @@ level and message, whatever the spacing or field order:
 - **Stable pattern ids** use FNV-1a rather than `std`'s `DefaultHasher`, whose output can change
   between Rust versions. The id from `summarize` must still work in a later `show`.
 - **Invalid UTF-8** is replaced rather than rejected, because real logs contain binary junk.
+- **UTF-16** is recognized by its byte order mark, because Windows PowerShell 5.1 writes it for `>`.
 
 ## Benchmarks
 

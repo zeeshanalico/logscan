@@ -4,7 +4,7 @@ order: 8
 ---
 # logscan on Windows
 
-logscan works on Windows. The command-line tool and the MCP server have been tested there, and there are two things to watch for: [UTF-16 files](#save-command-output-as-utf-8) and [paths with spaces](#summarize-a-log). It needs Rust 1.89 or newer. If something fails, please [open an issue](https://github.com/zeeshanalico/logscan/issues).
+logscan works on Windows. The command-line tool and the MCP server have been tested there. It needs Rust 1.89 or newer. If something fails, please [open an issue](https://github.com/zeeshanalico/logscan/issues).
 
 ## Install
 
@@ -28,26 +28,20 @@ logscan summarize "C:\Logs\my app\app.log"
 logscan show "C:\Logs\my app\app.log" 31d6dd9b
 ```
 
-The "Drill down" command at the end of a summary leaves the quotes out, so add them yourself when you copy it.
+The "Drill down" command at the end of a summary already has the quotes where they are needed, so you can copy it and only fill in the id.
 
 Files with Windows line endings are fine. The SSH log in [this walkthrough](find-errors-in-a-log.md) has them.
 
-## Save command output as UTF-8
+## Summarize the output of a command
 
-logscan can't read UTF-16 files properly, and that is what `>` creates in Windows PowerShell 5.1, the version that comes with Windows. The summary comes out garbled, and errors are not marked with `!!`. Use `Out-File` with UTF-8 instead of `>`:
+Save the output with `>`, then summarize the file:
 
 ```powershell
-ipconfig /all | Out-File -Encoding utf8 output.log
+ipconfig /all > output.log
 logscan summarize output.log
 ```
 
-To convert a file you already have:
-
-```powershell
-Get-Content old.log | Set-Content -Encoding utf8 new.log
-```
-
-PowerShell 7 writes UTF-8 by default.
+Windows PowerShell 5.1, the version that comes with Windows, writes UTF-16 files for `>`. logscan reads them since version 0.1.2. In older versions the summary comes out garbled and errors are not marked with `!!`, so [update](install.md#update-or-remove-it) if you see that.
 
 ## Summarize the Windows event log
 
