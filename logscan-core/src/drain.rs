@@ -286,6 +286,39 @@ mod tests {
         assert_eq!(clusters[0].first_line, 1);
     }
 
+    /// log4j's `%d` and Python's `logging` write the milliseconds after a comma.
+    #[test]
+    fn comma_milliseconds_do_not_split_patterns() {
+        let mut text = String::new();
+        for i in 0..600 {
+            let msg = match i % 3 {
+                0 => format!("INFO main: job {i} finished"),
+                1 => "WARN pool: slow query on replica".to_string(),
+                _ => "INFO main: heartbeat".to_string(),
+            };
+            text.push_str(&format!(
+                "2026-12-04 18:{:02}:{:02},{:03} {msg}\n",
+                i / 60,
+                i % 60,
+                i * 37 % 1_000
+            ));
+        }
+        for clusters in [
+            parse(&text, &Config::default()),
+            parse_parallel(&text, &Config::default()),
+        ] {
+            let time = "<HEX> <NUM>:<NUM>:<NUM>";
+            assert_eq!(
+                templates(&clusters),
+                [
+                    format!("{time} INFO main: heartbeat"),
+                    format!("{time} INFO main: job <NUM> finished"),
+                    format!("{time} WARN pool: slow query on replica"),
+                ]
+            );
+        }
+    }
+
     #[test]
     fn differing_words_become_wildcards() {
         let text = "INFO auth user alice logged in\nINFO auth user bob logged in\n";
