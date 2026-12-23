@@ -85,6 +85,14 @@ impl<'a> Blocks<'a> {
         }
     }
 
+    /// Only the first `len` bytes of one log. A line must end there.
+    pub fn start_of(log: impl Into<Logs<'a>>, len: u64, max_lines: usize) -> Self {
+        Blocks {
+            lens: Some(vec![len]),
+            ..Blocks::new(log, max_lines)
+        }
+    }
+
     pub fn logs(&self) -> &Logs<'a> {
         &self.logs
     }

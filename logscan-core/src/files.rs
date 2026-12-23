@@ -24,7 +24,7 @@ const HEAD_BYTES: u64 = 8 << 10;
 /// Name this many files in a note about them.
 const MAX_NAMES: usize = 3;
 
-const GZIP: &[u8] = &[0x1f, 0x8b, 8];
+pub(crate) const GZIP: &[u8] = &[0x1f, 0x8b, 8];
 const UNSUPPORTED: [(&[u8], &str); 5] = [
     (b"\xfd7zXZ\0", "compressed with xz"),
     (b"\x28\xb5\x2f\xfd", "compressed with zstd"),
@@ -300,7 +300,7 @@ fn head(input: &mut impl Input) -> io::Result<(Vec<u8>, u64)> {
     Ok((head, size))
 }
 
-fn unsupported(head: &[u8]) -> Option<&'static str> {
+pub(crate) fn unsupported(head: &[u8]) -> Option<&'static str> {
     if head.get(257..262) == Some(b"ustar") {
         return Some("a tar archive");
     }

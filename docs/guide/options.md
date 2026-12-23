@@ -1,11 +1,11 @@
 ---
 title: logscan options and commands
 order: 7
-description: "Every logscan command and option: summarize, diff, show, trace and generate, with defaults and how to choose a similarity."
+description: "Every logscan command and option: summarize, diff, show, trace, watch and generate, with defaults and how to choose a similarity."
 ---
 # logscan options reference
 
-logscan has five commands: `summarize` groups a log into patterns, `diff` compares it before and after a time, `show` prints the real lines behind one pattern, `trace` follows one request, and `generate` writes a sample log. This page explains every option. `diff`, `--times` and `show --since` need version 0.2.0 or newer. Several files, folders and `.gz` files need 0.3.0 or newer, and `trace` needs 0.4.0.
+logscan has six commands: `summarize` groups a log into patterns, `diff` compares it before and after a time, `show` prints the real lines behind one pattern, `trace` follows one request, `watch` waits for new errors, and `generate` writes a sample log. This page explains every option. `diff`, `--times` and `show --since` need version 0.2.0 or newer. Several files, folders and `.gz` files need 0.3.0 or newer, and `trace` needs 0.4.0. `watch` is newer than 0.4.0 and not released yet.
 
 ## logscan summarize
 
@@ -58,6 +58,18 @@ This prints all lines that have the id of one request, in order of time. [Follow
 | `--only` | off | Leave out lines that have only another id of the request, such as its trace id |
 | `--max-tokens <N>` | 3400 | Approximate size of the output |
 | `--json` | off | Print JSON |
+
+## logscan watch
+
+`logscan watch [OPTIONS] <FILE>`
+
+This waits for new lines in a log and prints each new kind of error once. [Watch a live log for new errors](watch-a-live-log.md) explains the output. `<FILE>` is one file that isn't compressed, or `-` for a pipe. It runs until you press Ctrl+C or the pipe ends.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--all` | off | Print every new pattern, not only those that look like errors or trouble |
+| `--json` | off | Print a JSON object per line |
+| `--similarity <0.0-1.0>` | 0.5 | How alike lines must be to share a pattern |
 
 ## logscan generate
 
@@ -165,6 +177,8 @@ Each pattern has `id`, `template`, `flagged`, `example` and `location` as above,
 | `estimated_tokens` | Approximate size of the text output |
 
 Each entry has its `file` (with several files or a folder), `line`, number of `lines`, `time`, `after_ms` since the first entry, `flagged` and `text`. A stack trace has only its error as `text`, and a `location` as above. `notes` is the same as for `summarize`.
+
+`logscan watch --json` prints one object per line, with the `line` number, `flagged`, `template`, `example` and `location` as above.
 
 ## Exit codes
 

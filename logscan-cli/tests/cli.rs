@@ -304,3 +304,124 @@ fn trace_follows_a_request_through_files() {
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("no line has the id \"ef56\""), "{error}");
 }
+
+/// Runs `logscan watch` and gives the lines it prints, which must come within a few seconds.
+struct Watch {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+impl Watch {
+    fn start(command: &mut Command) -> Self {
+        use std::io::{BufRead, BufReader, Read};
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (sender, lines) = std::sync::mpsc::channel();
+        let outputs: [Box<dyn Read + Send>; 2] = [
+            Box::new(child.stdout.take().unwrap()),
+            Box::new(child.stderr.take().unwrap()),
+        ];
+        for output in outputs {
+            let sender = sender.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(output).lines() {
+                    let _ = sender.send(line.unwrap());
+                }
+            });
+        }
+        Watch { child, lines }
+    }
+
+    fn next(&self) -> String {
+        let timeout = std::time::Duration::from_secs(20);
+        self.lines.recv_timeout(timeout).expect("no output")
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn watch_follows_a_file_through_log_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.log");
+    let append = |text: &str| {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    };
+    append("INFO started\nERROR job 1 failed\n");
+    let watch = Watch::start(logscan().arg("watch").arg(&path));
+    assert!(watch.next().starts_with("Read 2 lines."));
+
+    append("ERROR job 2 failed\nERROR disk full\n");
+    assert_eq!(watch.next(), "line 4  !! ERROR disk full");
+
+    // Renamed, and a new one is made.
+    fs::rename(&path, dir.path().join("app.log.1")).unwrap();
+    append("ERROR disk full\nERROR no route to db\n");
+    assert!(watch.next().starts_with("The log was replaced"));
+    assert_eq!(watch.next(), "line 2  !! ERROR no route to db");
+
+    // Emptied.
+    fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap();
+    assert!(watch.next().starts_with("The log was replaced"));
+    append("FATAL gone\n");
+    assert_eq!(watch.next(), "line 1  !! FATAL gone");
+}
+
+#[test]
+fn watch_reads_a_pipe_that_stays_open() {
+    let mut watch = Watch::start(
+        logscan()
+            .args(["watch", "-", "--json"])
+            .stdin(Stdio::piped()),
+    );
+    assert!(watch.next().starts_with("Reading stdin."));
+    let mut pipe = watch.child.stdin.take().unwrap();
+    pipe.write_all(b"INFO started\nERROR disk full\n").unwrap();
+    let new: serde_json::Value = serde_json::from_str(&watch.next()).unwrap();
+    assert_eq!(new["line"], 2);
+    assert_eq!(new["flagged"], true);
+    assert_eq!(new["example"], "ERROR disk full");
+
+    // Without a line break, just before the input ends.
+    pipe.write_all(b"FATAL gone").unwrap();
+    drop(pipe);
+    assert!(watch.next().contains("FATAL gone"));
+    assert!(watch.child.wait().unwrap().success());
+}
+
+#[test]
+fn watch_explains_what_it_can_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("old.gz"), b"\x1f\x8b\x08\0\0").unwrap();
+    for (file, message) in [
+        ("old.gz", "compressed"),
+        (".", "folder"),
+        ("no.log", "no.log"),
+    ] {
+        let output = logscan()
+            .current_dir(&dir)
+            .args(["watch", file])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(message), "{error}");
+    }
+}

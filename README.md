@@ -59,6 +59,7 @@ cargo build --release
 ./target/release/logscan diff app.log --since 15:10          # what is new or more common since 15:10
 ./target/release/logscan summarize /var/log/nginx            # all logs in a folder, also .gz, as one summary
 ./target/release/logscan trace logs/ <request id>            # what happened to one request, across files
+./target/release/logscan watch app.log                       # new kinds of errors, while the log is written
 ```
 
 ## Use it from an AI agent (MCP)
@@ -167,6 +168,17 @@ with the time since the first one. [The guide](docs/guide/follow-a-request.md) h
   that trace id are included, because a service may log only one of them ([`request.rs`](logscan-core/src/request.rs)).
 - **Files are put on one timeline**, the same as for `diff`.
 
+## Watch a live log
+
+`logscan watch app.log`, or `docker logs -f app 2>&1 | logscan watch -`, prints each new kind of error once, when it
+first appears. [The guide](docs/guide/watch-a-live-log.md) has an example.
+
+- **What the file already has is not new.** It is read in parallel, and new lines are then added to the same
+  Drain ([`watch.rs`](logscan-core/src/watch.rs)).
+- **Lines wait for a second**, so that a stack trace is complete before it is reported.
+- **The first 10,000 entries of a small log are grouped again** each time their number doubles, because its
+  header is not certain before that.
+
 ## JSON logs
 
 JSON lines are detected automatically, line by line, so mixed files work too. They are grouped by
@@ -236,6 +248,7 @@ There is also a criterion benchmark on a different 500k-line input: `cargo bench
 - [x] Streaming for multi-GB files
 - [x] Several files, folders and `.gz` in one summary
 - [x] `trace <id>`: everything that happened to one request, across files
+- [x] `watch`: new kinds of errors in a log that is still being written
 - [x] Auto-detect JSON logs and group by level and message
 - [x] GitHub Actions CI: fmt, clippy, test
 

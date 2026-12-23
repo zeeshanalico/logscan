@@ -13,6 +13,7 @@ use logscan_core::{
 mod generate;
 mod input;
 mod quote;
+mod watch;
 
 // The static Linux downloads use musl, whose own allocator is very slow when many threads allocate.
 #[cfg(target_env = "musl")]
@@ -110,6 +111,20 @@ enum Command {
         /// Print JSON instead of text
         #[arg(long)]
         json: bool,
+    },
+    /// Wait for new lines in a log, and print each new kind of error once, when it first appears
+    Watch {
+        /// Log file that is being written, or "-" for stdin
+        file: PathBuf,
+        /// Print every new pattern, not only those that look like errors or trouble
+        #[arg(long)]
+        all: bool,
+        /// Print a JSON object per line instead of text
+        #[arg(long)]
+        json: bool,
+        /// How similar lines must be to share a pattern (0.0-1.0)
+        #[arg(long, default_value_t = 0.5)]
+        similarity: f64,
     },
     /// Write a synthetic log with a hidden incident (for demos and benchmarks)
     Generate {
@@ -251,6 +266,13 @@ fn main() -> Result<()> {
                 print_out(&render_request(&request))?;
             }
         }
+        Command::Watch {
+            file,
+            all,
+            json,
+            similarity,
+        } => watch::run(&file, config_with(similarity)?, all, json)
+            .with_context(|| format!("watching {}", file.display()))?,
         Command::Generate { out, lines, seed } => {
             generate::write_sample(&out, lines, seed)
                 .with_context(|| format!("writing {}", out.display()))?;

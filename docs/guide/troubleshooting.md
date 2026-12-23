@@ -121,7 +121,7 @@ The log became shorter while logscan was reading it, which log rotation can do. 
 
 ## It hangs with `-`
 
-logscan is waiting for the input to end. Check that something is piped into it, and that the command isn't following a live log, as `tail -f` and `docker logs -f` do.
+logscan is waiting for the input to end. Check that something is piped into it, and that the command isn't following a live log, as `tail -f` and `docker logs -f` do. Only [`logscan watch`](watch-a-live-log.md) can read those.
 
 ## My AI agent can't see the tools
 
