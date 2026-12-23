@@ -27,6 +27,7 @@ Then ask, for example, *"We deployed at 15:10. What is new in /var/log/app.log s
 | `summarize` | Groups every line of a log into patterns and returns a short summary |
 | `diff` | Lists the patterns that are new or more common since a time |
 | `show` | Prints the raw lines of one pattern |
+| `trace` | Lists everything that happened to one request, in order of time and across files |
 
 If a log has more patterns than fit, some rare lines are left out. The summary says how many.
 
