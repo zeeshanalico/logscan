@@ -10,6 +10,9 @@
 //!    just that line if there is only one.
 //! 4. Any budget left over goes back to frequent patterns.
 //!
+//! A long header of times, hosts and other values that vary is mostly left out of the text, but
+//! not out of the JSON.
+//!
 //! Rare lines are where incidents hide, but there can be more of them than fit. The summary
 //! says how many patterns it left out.
 //!
@@ -18,6 +21,7 @@
 //! with the tokenizers of GPT-4, GPT-4o and Claude 2.
 
 use std::cmp::Reverse;
+use std::ops::Range;
 
 use serde::Serialize;
 
@@ -134,10 +138,8 @@ pub struct Pattern {
     /// Set by [`summarize_with_times`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub times: Option<PatternTimes>,
-    /// The pattern has one line, and it is plain text, so it says all that the template does. The
-    /// template of a JSON line is much easier to read than the line.
     #[serde(skip)]
-    one_text_line: bool,
+    text: PatternText,
 }
 
 /// When the lines of one pattern were written.
@@ -172,11 +174,90 @@ pub struct Summary {
     pub times: Option<LogTimes>,
 }
 
-impl Pattern {
-    /// The line to print instead of the template and an example.
-    fn only_line(&self) -> Option<&str> {
-        self.example.as_deref().filter(|_| self.one_text_line)
+/// How [`render_text`] prints a pattern.
+#[derive(Debug, Clone)]
+struct PatternText {
+    template: String,
+    rare: RareText,
+}
+
+/// The same in the list of rare patterns, where there is room for more.
+#[derive(Debug, Clone)]
+struct RareText {
+    title: String,
+    example: Option<String>,
+}
+
+impl PatternText {
+    fn new(c: &Cluster) -> Self {
+        let header = long_header(&c.template);
+        let template = truncate(&without_header(&c.template, &header, 0), MAX_CHARS);
+        let shorten = |line: &str| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            // Otherwise the tokens are not the words, so the header can't be found.
+            let short = (!header.is_empty() && words.len() == c.template.len())
+                .then(|| without_header(&words, &header, HEADER_CHARS));
+            truncate(short.as_deref().unwrap_or(line), MAX_CHARS)
+        };
+        let rare = match c.examples.first() {
+            // The only line says all that the template does. The template of a JSON line is much
+            // easier to read than the line.
+            Some(line) if c.count == 1 && !is_json(line) => RareText {
+                title: shorten(line),
+                example: None,
+            },
+            example => RareText {
+                title: template.clone(),
+                example: example.map(|line| shorten(line)),
+            },
+        };
+        PatternText { template, rare }
     }
+}
+
+/// A header with fewer varying tokens than this is printed in full.
+const LONG_HEADER: usize = 4;
+/// Print about this much of a long header in real lines: enough for a time and a name.
+const HEADER_CHARS: usize = 40;
+
+/// The tokens that vary at the start of the lines, if there are many: times, hosts, threads.
+fn long_header(template: &[String]) -> Range<usize> {
+    let varies = |token: &String| {
+        // `<ID>:<NUM>` is only placeholders and punctuation.
+        let mut inside = false;
+        token.contains('<')
+            && token.chars().all(|c| {
+                inside = c == '<' || inside && c != '>';
+                inside || !c.is_alphanumeric()
+            })
+    };
+    // Some logs put a fixed word first.
+    let start = template.iter().take(2).position(varies).unwrap_or(0);
+    let len = template[start..].iter().take_while(|t| varies(t)).count();
+    if len < LONG_HEADER {
+        return 0..0;
+    }
+    start..start + len
+}
+
+/// Join the tokens, but replace those in `header` after the first `keep` characters with `…`.
+fn without_header<T: AsRef<str>>(tokens: &[T], header: &Range<usize>, keep: usize) -> String {
+    let mut out = String::new();
+    let mut left_out = false;
+    for (i, token) in tokens.iter().enumerate() {
+        let token = token.as_ref();
+        if header.contains(&i) && (left_out || out.len() + token.len() > keep) {
+            if !left_out {
+                out.push_str("… ");
+            }
+            left_out = true;
+            continue;
+        }
+        out.push_str(token);
+        out.push(' ');
+    }
+    out.pop();
+    out
 }
 
 pub fn summarize(clusters: &[Cluster], opts: &SummaryOptions) -> Summary {
@@ -332,7 +413,7 @@ fn to_pattern(c: &Cluster, total: u64) -> Pattern {
         example: c.examples.first().map(|e| truncate(e, MAX_CHARS)),
         template: truncate(&template, MAX_CHARS),
         times: None,
-        one_text_line: c.count == 1 && c.examples.iter().all(|e| !is_json(e)),
+        text: PatternText::new(c),
     }
 }
 
@@ -343,12 +424,12 @@ pub(crate) fn tokens(chars: usize) -> usize {
 
 fn cost(p: &Pattern, with_example: bool) -> usize {
     // Id, count, percent or first line, and padding.
-    let mut chars = if with_example { 48 } else { 38 };
-    match (p.only_line(), &p.example) {
-        (Some(line), _) if with_example => chars += line.len(),
-        (None, Some(example)) if with_example => chars += p.template.len() + example.len() + 12,
-        _ => chars += p.template.len(),
-    }
+    let mut chars = if with_example {
+        let RareText { title, example } = &p.text.rare;
+        48 + title.len() + example.as_ref().map_or(0, |e| e.len() + 12)
+    } else {
+        38 + p.text.template.len()
+    };
     let mut digits = 0;
     if let Some(t) = &p.times {
         chars += t.first.len() + t.last.len() + 10;
@@ -450,7 +531,7 @@ pub fn render_text(s: &Summary) -> String {
                 group_digits(p.count),
                 p.percent,
                 if p.flagged { "!! " } else { "" },
-                p.template
+                p.text.template
             );
             write_times(&mut out, p);
         }
@@ -466,10 +547,10 @@ pub fn render_text(s: &Summary) -> String {
                 group_digits(p.count),
                 group_digits(p.first_line as u64),
                 if p.flagged { "!! " } else { "" },
-                p.only_line().unwrap_or(&p.template)
+                p.text.rare.title
             );
             write_times(&mut out, p);
-            if let Some(ex) = p.example.as_ref().filter(|_| p.only_line().is_none()) {
+            if let Some(ex) = &p.text.rare.example {
                 let _ = writeln!(out, "      e.g. {ex}");
             }
         }
@@ -794,6 +875,40 @@ mod tests {
         ));
         assert!(text.contains("error disk full\n"), "{text}");
         assert!(text.contains(&format!("e.g. {line}")), "{text}");
+    }
+
+    #[test]
+    fn long_headers_are_shortened() {
+        let mut text = String::new();
+        for i in 10..60 {
+            let time = format!("2005.06.03 R02-M1-N{i} 2005-06-03-15.42.{i}.363779 R02-M1-N{i}");
+            text.push_str(&format!(
+                "- 11178385{i} {time} INFO job {i} done in 5 7 9 2 ms\n"
+            ));
+            if i == 40 {
+                text.push_str(&format!(
+                    "- 11178385{i} {time} FATAL parity error 1 2 3 4\n"
+                ));
+            }
+        }
+        let summary = |text: &str| {
+            let clusters = crate::parse(text, &Config::default());
+            summarize(&clusters, &SummaryOptions::default())
+        };
+        let s = summary(&text);
+        assert!(s.frequent[0].template.starts_with("- <NUM> <NUM> <ID>"));
+        let printed = render_text(&s);
+        for expected in [
+            // Numbers in the message stay.
+            "  - … INFO job <NUM> done in <NUM> <NUM> <NUM> <NUM> ms\n",
+            "!! - 1117838540 2005.06.03 R02-M1-N40 … FATAL parity error 1 2 3 4\n",
+        ] {
+            assert!(printed.contains(expected), "{expected:?} not in\n{printed}");
+        }
+
+        // Usual headers are printed in full.
+        let short = "2026-12-04 14:02:11,123 web1 FATAL parity error";
+        assert!(render_text(&summary(short)).contains(short));
     }
 
     #[test]
