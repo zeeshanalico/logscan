@@ -22,5 +22,7 @@ Raise the version in one pull request, in all of these places. Its checks fail i
 Once it is merged, the [release workflow](../.github/workflows/release.yml) builds the downloads and
 creates the tag and the GitHub release. New plugin installs have no tools until it finishes, which
 takes a few minutes. Publish the same commit to crates.io with `cargo publish --workspace --locked`.
+After that, the workflow [updates the MCP Registry](../.github/workflows/mcp-registry.yml). It waits
+up to 20 minutes for the crates.io version. If that comes later, run the workflow by hand.
 
 Users get a plugin update only when its `version` changes, also for changes to the skill.
