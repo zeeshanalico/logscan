@@ -19,15 +19,14 @@ pub fn decode(mut bytes: Vec<u8>) -> String {
 }
 
 fn decode_utf16(bytes: &[u8], to_unit: fn([u8; 2]) -> u16) -> String {
-    let pairs = bytes.chunks_exact(2);
-    let cut_off = !pairs.remainder().is_empty();
+    let (pairs, cut_off) = bytes.as_chunks();
     // Exact for ASCII, which is most of a typical log.
     let mut text = String::with_capacity(bytes.len() / 2 + 3);
     text.extend(
-        char::decode_utf16(pairs.map(|p| to_unit([p[0], p[1]])))
+        char::decode_utf16(pairs.iter().map(|&pair| to_unit(pair)))
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
     );
-    if cut_off {
+    if !cut_off.is_empty() {
         text.push(char::REPLACEMENT_CHARACTER);
     }
     text
