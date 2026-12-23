@@ -615,6 +615,7 @@ dependencies = [
  "flate2",
  "logscan-core",
  "mimalloc",
+ "same-file",
  "serde_json",
  "tempfile",
 ]

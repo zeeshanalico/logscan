@@ -113,7 +113,6 @@ pub(crate) struct Header {
 
 impl Header {
     /// Find the header of a log. `depth` is `Config::prefix_depth`.
-    #[cfg(test)]
     pub fn detect(sample: &Sample, depth: usize) -> Self {
         let lines = text_lines(sample);
         Header::new(columns(&lines), &lines, depth)

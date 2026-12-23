@@ -126,7 +126,7 @@ logscan summarize app.log.gz
 logscan summarize /var/log/nginx
 ```
 
-It also waits for piped input to end, so it can't follow a live log such as `tail -f`.
+`summarize` also waits for piped input to end, so it can't follow a live log such as `tail -f`. Use [`logscan watch`](watch-a-live-log.md) for that.
 
 ## How big a file can it handle?
 

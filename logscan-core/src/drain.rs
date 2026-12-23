@@ -45,6 +45,7 @@ use std::borrow::Cow;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Cursor, Read, Seek};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 
 use crate::blocks::{Block, Blocks};
@@ -300,7 +301,7 @@ impl Drain {
         Drain::with_header(config, Arc::default())
     }
 
-    fn with_header(config: Config, header: Arc<Header>) -> Self {
+    pub(crate) fn with_header(config: Config, header: Arc<Header>) -> Self {
         Drain {
             config,
             header,
@@ -382,8 +383,24 @@ impl Drain {
         }
     }
 
+    /// Add the lines of one entry: a log line, or a whole stack trace. If nothing like it was added
+    /// before, return its new cluster.
+    pub(crate) fn add_and_check(&mut self, lines: &[&str], line_no: usize) -> Option<&Cluster> {
+        let trace = trace::find(lines).into_iter().next();
+        let entry = match &trace {
+            Some(trace) => Entry::from_trace(trace, lines, line_no),
+            None => Entry::read(lines.first()?, line_no),
+        };
+        let i = self.add(entry, &[&lines.join("\n")])?;
+        Some(&self.clusters[i]).filter(|c| c.count == 1)
+    }
+
     /// Merge a template produced by another `Drain` (used by [`parse_parallel`]).
     pub fn add_cluster(&mut self, c: Cluster) {
+        self.merge_cluster(c);
+    }
+
+    fn merge_cluster(&mut self, c: Cluster) -> Option<usize> {
         let examples: Vec<&str> = c.examples.iter().map(String::as_str).collect();
         let entry = Entry {
             severity: Severity {
@@ -399,7 +416,7 @@ impl Drain {
             trace: c.trace,
             places: c.places,
         };
-        self.add(entry, &examples);
+        self.add(entry, &examples)
     }
 
     /// Finish and return clusters, most frequent first.
@@ -409,10 +426,11 @@ impl Drain {
         self.clusters
     }
 
-    fn add(&mut self, entry: Entry, examples: &[&str]) {
+    /// Returns the position of the cluster that the entry is in now. Blank lines have none.
+    fn add(&mut self, entry: Entry, examples: &[&str]) -> Option<usize> {
         let tokens = &entry.tokens;
         if tokens.is_empty() {
-            return;
+            return None;
         }
         let skip = self.header.skip(tokens);
         let key = group_key(&entry, &self.header, skip, self.config.prefix_depth);
@@ -477,9 +495,11 @@ impl Drain {
                     c.examples.push((*ex).to_string());
                 }
                 c.add_origin(entry.first_line, entry.tally, entry.places);
+                Some(idx)
             }
             None => {
-                bucket.clusters.push(clusters.len());
+                let idx = clusters.len();
+                bucket.clusters.push(idx);
                 let too_many = apart != Apart::Nothing && bucket.clusters.len() > MAX_VARIANTS;
                 clusters.push(Cluster {
                     template: tokens.iter().map(|t| t.to_string()).collect(),
@@ -499,16 +519,19 @@ impl Drain {
                     places: entry.places,
                 });
                 if too_many {
-                    self.merge_variants(key, apart.next());
+                    return self.merge_variants(key, apart.next());
                 }
+                Some(idx)
             }
         }
     }
 
-    /// Keep only these variants apart in a bucket from now on, as if it had always been so.
-    fn merge_variants(&mut self, key: u64, apart: Apart) {
+    /// Keep only these variants apart in a bucket from now on, as if it had always been so. Returns
+    /// where the newest of its clusters is now.
+    fn merge_variants(&mut self, key: u64, apart: Apart) -> Option<usize> {
         let bucket = self.groups.entry(key).or_default();
         bucket.apart = apart;
+        let mut newest = None;
         for idx in std::mem::take(&mut bucket.clusters) {
             let old = &mut self.clusters[idx];
             let c = Cluster {
@@ -520,8 +543,9 @@ impl Drain {
                 ..*old
             };
             old.count = 0; // left out by `into_clusters`
-            self.add_cluster(c);
+            newest = self.merge_cluster(c);
         }
+        newest
     }
 }
 
@@ -744,12 +768,37 @@ pub(crate) fn parse_timed(
     })
 }
 
+/// Read one log into a `Drain` that more lines can be added to. Also returns the number of lines.
+pub(crate) fn learn(blocks: &mut Blocks, config: &Config) -> io::Result<(Drain, usize)> {
+    let samples = read_samples(blocks)?;
+    let total = AtomicUsize::new(0);
+    let mut drains = drain_blocks(blocks, &samples, config, |drain, block| {
+        let lines: Vec<&str> = block.text.lines().collect();
+        drain.add_lines(&lines, block.first_line + 1);
+        total.fetch_max(block.first_line + lines.len(), Relaxed);
+    })?;
+    let drain = drains.pop().expect("one log has one format");
+    Ok((drain, total.into_inner()))
+}
+
 fn parse_blocks(
     blocks: &mut Blocks,
     samples: &[Sample],
     config: &Config,
     add_block: impl Fn(&mut Drain, &Block) + Sync,
 ) -> io::Result<Vec<Cluster>> {
+    let drains = drain_blocks(blocks, samples, config, add_block)?;
+    let parts = drains.into_iter().map(Drain::into_clusters).collect();
+    Ok(combine(parts, config.max_examples))
+}
+
+/// One `Drain` for each format of the files.
+fn drain_blocks(
+    blocks: &mut Blocks,
+    samples: &[Sample],
+    config: &Config,
+    add_block: impl Fn(&mut Drain, &Block) + Sync,
+) -> io::Result<Vec<Drain>> {
     let formats = Formats::detect(samples, config.prefix_depth);
     let drain = |format: usize| Drain::with_header(config.clone(), formats.headers[format].clone());
     let mut merged: Vec<Drain> = (0..formats.headers.len()).map(drain).collect();
@@ -770,8 +819,7 @@ fn parse_blocks(
             }
         },
     )?;
-    let parts = merged.into_iter().map(Drain::into_clusters).collect();
-    Ok(combine(parts, config.max_examples))
+    Ok(merged)
 }
 
 /// Add up clusters from different formats that have the same template, so the same id.

@@ -13,6 +13,7 @@ logscan show app.log <id> -n 10            # example lines for one pattern
 logscan diff app.log --since 15:10         # what is new or more common since 15:10
 logscan summarize /var/log/nginx           # all logs in a folder, also .gz, as one summary
 logscan trace logs/ <request id>           # what happened to one request, across files
+logscan watch app.log                      # new kinds of errors, while the log is written
 ```
 
 Part of the summary of that log:

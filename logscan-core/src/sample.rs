@@ -39,7 +39,6 @@ impl Sample {
         }
     }
 
-    #[cfg(test)]
     pub fn of(text: &str) -> Self {
         let mut sample = Sample::new(MAX_LINES, u64::MAX);
         sample.add_text(text, 0);
