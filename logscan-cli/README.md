@@ -16,7 +16,7 @@ logscan diff app.log --since 15:10         # what is new or more common since 15
 Part of the summary of that log:
 
 ```text
-1,000,000 lines -> 9 patterns (showing 9, ~287 tokens)
+1,000,000 lines -> 9 patterns (showing 9, ~511 tokens)
 
 Rare (possible anomalies):
   [fd02fdbe]           3x  first at line 609,836  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>

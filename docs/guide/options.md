@@ -14,7 +14,7 @@ logscan has four commands: `summarize` groups a log into patterns, `diff` compar
 
 | Option | Default | What it does |
 |---|---|---|
-| `--max-tokens <N>` | 2000 | Approximate size of the summary. Raise it if the output says that patterns were omitted |
+| `--max-tokens <N>` | 3400 | Approximate size of the summary. Raise it if the output says that patterns were omitted |
 | `--similarity <0.0-1.0>` | 0.5 | How alike lines must be to share a pattern. See [below](#choosing-a-similarity) |
 | `--json` | off | Print JSON for scripts and other tools |
 | `--times` | off | Show when each pattern was first and last written, and its lines over time. See [an example](what-changed-since-a-deploy.md#see-when-each-pattern-was-written) |
@@ -30,7 +30,7 @@ This lists the patterns that are new or more common since a time. [See what chan
 | Option | Default | What it does |
 |---|---|---|
 | `--since <TIME>` | required | The time to compare before and after, on the log's own clock |
-| `--max-tokens <N>` | 2000 | Approximate size of the output |
+| `--max-tokens <N>` | 3400 | Approximate size of the output |
 | `--similarity <0.0-1.0>` | 0.5 | How alike lines must be to share a pattern |
 | `--json` | off | Print JSON |
 

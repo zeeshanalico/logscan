@@ -13,7 +13,9 @@
 //! Rare lines are where incidents hide, but there can be more of them than fit. The summary
 //! says how many patterns it left out.
 //!
-//! Token cost is estimated as characters / 4, a common rule of thumb for English text.
+//! Token cost is estimated as characters / 2.5. The usual rule of thumb, 4, is for English text.
+//! Summaries are full of numbers, ids and punctuation, and take 2.3 to 2.9 characters per token
+//! with the tokenizers of GPT-4, GPT-4o and Claude 2.
 
 use std::cmp::Reverse;
 
@@ -112,7 +114,7 @@ pub struct SummaryOptions {
 impl Default for SummaryOptions {
     fn default() -> Self {
         SummaryOptions {
-            max_tokens: 2_000,
+            max_tokens: 3_400,
             rare_percent: 0.1,
         }
     }
@@ -244,7 +246,8 @@ fn pick(patterns: Vec<Pattern>, times: Option<LogTimes>, opts: &SummaryOptions) 
         .filter(|&i| patterns[i].flagged)
         .collect();
 
-    let header_cost = if times.is_some() { 75 } else { 40 };
+    // The first line, headings and the note on what was left out.
+    let header_cost = tokens(if times.is_some() { 330 } else { 200 });
     let budget = opts.max_tokens.saturating_sub(header_cost);
     let mut used = vec![false; n];
     let mut spent = 0;
@@ -333,23 +336,28 @@ fn to_pattern(c: &Cluster, total: u64) -> Pattern {
     }
 }
 
+/// Estimated tokens in a text with this many characters.
+pub(crate) fn tokens(chars: usize) -> usize {
+    (chars * 2).div_ceil(5)
+}
+
 fn cost(p: &Pattern, with_example: bool) -> usize {
-    let mut chars = 30; // id, count, percent, padding
+    // Id, count, percent or first line, and padding.
+    let mut chars = if with_example { 48 } else { 38 };
     match (p.only_line(), &p.example) {
         (Some(line), _) if with_example => chars += line.len(),
-        (None, Some(example)) if with_example => chars += p.template.len() + example.len() + 10,
+        (None, Some(example)) if with_example => chars += p.template.len() + example.len() + 12,
         _ => chars += p.template.len(),
     }
+    let mut digits = 0;
     if let Some(t) = &p.times {
         chars += t.first.len() + t.last.len() + 10;
-        // Digits are the worst case for the rule of thumb: a space and up to 3 digits per token.
-        chars += t
-            .counts
-            .iter()
-            .map(|n| 1 + n.to_string().len().max(3))
-            .sum::<usize>();
+        // Tokenizers don't join more than 3 digits, or a space with a digit.
+        digits = (t.counts.iter())
+            .map(|n| 1 + n.to_string().len().div_ceil(3))
+            .sum();
     }
-    chars.div_ceil(4)
+    tokens(chars) + digits
 }
 
 /// Take indices in `order` while their costs fit within `limit`. One that is too big is skipped,
@@ -547,7 +555,7 @@ mod tests {
         let s = summarize(
             &clusters,
             &SummaryOptions {
-                max_tokens: 150,
+                max_tokens: 250,
                 ..Default::default()
             },
         );
@@ -560,7 +568,7 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("handler.rs:88"));
-        assert!(s.estimated_tokens <= 150);
+        assert!(s.estimated_tokens <= 250);
     }
 
     /// 2,000 routine lines, one very long ERROR line, then one short FATAL line.
@@ -577,7 +585,7 @@ mod tests {
     #[test]
     fn long_rare_line_does_not_hide_later_errors() {
         let clusters = parse(&log_with_long_error(), &Config::default());
-        for max_tokens in [150, 2_000] {
+        for max_tokens in [270, 3_400] {
             let s = summarize(
                 &clusters,
                 &SummaryOptions {
@@ -619,7 +627,7 @@ mod tests {
         let s = summarize(
             &parse(&text, &Config::default()),
             &SummaryOptions {
-                max_tokens: 75,
+                max_tokens: 150,
                 ..Default::default()
             },
         );

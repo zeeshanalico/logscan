@@ -16,7 +16,7 @@ The [sample log](analyze-large-log-files.md#try-it-on-a-sample-log) has an incid
 $ logscan diff app.log --since 15:10
 Before: 2026-12-04 14:00:00Z to 2026-12-04 15:10:00Z (1h 10m), 600,000 lines, 8,571 per minute
 Since:  2026-12-04 15:10:00Z to 2026-12-04 15:56:39Z (46m 39s), 400,000 lines, 8,574 per minute
-2 of 9 patterns are new or more common (showing 2, ~212 tokens)
+2 of 9 patterns are new or more common (showing 2, ~352 tokens)
 
 New:
   [31d6dd9b]       6,659x  first at 2026-12-04 15:10:00Z, line 600,001  !! <ID>:<NUM>:<NUM> ERROR db query timeout after <NUM> on pool <ID>
@@ -60,7 +60,7 @@ If the log doesn't say which time zone it is in, logscan can't convert a time th
 
 ```console
 $ logscan summarize app.log --times
-1,000,000 lines -> 9 patterns (showing 9, ~566 tokens)
+1,000,000 lines -> 9 patterns (showing 9, ~1032 tokens)
 Written from 2026-12-04 14:00:00Z to 2026-12-04 15:56:39Z. After each |: lines per 10m, from 14:00:00
 ...
   [31d6dd9b]       6,659x   0.7%  !! <ID>:<NUM>:<NUM> ERROR db query timeout after <NUM> on pool <ID>

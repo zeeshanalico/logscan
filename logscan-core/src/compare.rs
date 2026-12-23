@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::drain::{parse_timed, Cluster, Config, Times};
 use crate::stamp::SECOND;
-use crate::summary::{duration, fill, group_digits, truncate, SummaryOptions, MAX_CHARS};
+use crate::summary::{duration, fill, group_digits, tokens, truncate, SummaryOptions, MAX_CHARS};
 use crate::timeline::{Moment, Slots, TimeError, Timeline};
 
 /// A pattern must have at least this many lines since then to count as more common.
@@ -127,7 +127,7 @@ pub fn compare(
     });
 
     let found = new.len() + more_common.len();
-    let header_cost = 90;
+    let header_cost = tokens(380);
     let budget = opts.max_tokens.saturating_sub(header_cost);
     let mut spent = 0;
     let (new, more_common) = pick(new, more_common, budget, &mut spent);
@@ -218,8 +218,8 @@ fn pick(
 }
 
 fn cost(c: &Change) -> usize {
-    let example = c.example.as_ref().map_or(0, |e| e.len() + 10);
-    (c.template.len() + example + 80).div_ceil(4)
+    let example = c.example.as_ref().map_or(0, |e| e.len() + 12);
+    tokens(c.template.len() + example + 84)
 }
 
 /// Plain-text rendering for terminals and for pasting into an AI prompt.
@@ -435,8 +435,8 @@ mod tests {
 
     #[test]
     fn errors_come_first_when_the_budget_is_small() {
-        let c = compared(200);
-        assert!(c.estimated_tokens <= 200);
+        let c = compared(300);
+        assert!(c.estimated_tokens <= 300);
         assert_eq!(templates(&c.new), ["FATAL worker panic"]);
         assert_eq!(c.more_common.len(), 1);
         assert_eq!(c.omitted_patterns, 1);

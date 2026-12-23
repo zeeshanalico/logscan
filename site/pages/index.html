@@ -1,7 +1,7 @@
 <main>
 <section class="hero">
 <div class="intro">
-<h1>Read a million log lines in about 310 tokens</h1>
+<h1>Read a million log lines in about 500 tokens</h1>
 <div class="stack">
 <p>logscan analyzes large log files. It groups every line into a pattern, counts them, and lists rare errors first. Run it in your terminal, or let an AI agent call it over MCP.</p>
 <pre class="copy">cargo install logscan-cli</pre>
@@ -33,7 +33,7 @@
 </div>
 </div>
 <pre class="out" tabindex="0" aria-label="Example logscan output">$ logscan summarize app.log --max-tokens 600
-1,000,000 lines -&gt; 9 patterns (showing 9, ~287 tokens)
+1,000,000 lines -&gt; 9 patterns (showing 9, ~511 tokens)
 
 Most frequent:
   [0f488a6d]     694,832x  69.5%  &lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; INFO http GET /api/users/&lt;NUM&gt; &lt;NUM&gt; &lt;NUM&gt;
@@ -106,11 +106,11 @@ first seen at line 609836
 <section class="band">
 <h2>Common questions</h2>
 <div class="qa">
-<div><h3>How do I analyze a log file that is too big for an AI model?</h3><p>Summarize it first. Run <code>logscan summarize app.log --max-tokens 2000</code> and paste the result into your chat, or connect the MCP server so the agent does it itself.</p></div>
+<div><h3>How do I analyze a log file that is too big for an AI model?</h3><p>Summarize it first. Run <code>logscan summarize app.log --max-tokens 3000</code> and paste the result into your chat, or connect the MCP server so the agent does it itself.</p></div>
 <div><h3>Does my log leave my computer?</h3><p>logscan runs locally and only reads the file. If you use it through an AI agent, the summary goes to that agent’s model. Example lines are printed as they are, so check for secrets before sharing them.</p></div>
 <div><h3>Which log formats work?</h3><p>Plain text with one entry per line, and JSON lines, including mixed files, Docker’s JSON wrapper and JSON after a container name, as in <code>docker compose logs</code>. No format has to be configured. Each line of a multi-line stack trace is treated as its own entry. Files can be UTF-8, plain ASCII, or UTF-16 as Windows PowerShell saves it.</p></div>
 <div><h3>How large can the file be?</h3><p>The whole file is loaded into memory, so it has to fit in your RAM. Streaming for multi-gigabyte files is on the roadmap.</p></div>
-<div><h3>Are the token counts exact?</h3><p>No. They are estimated as one token per four characters, a common rule of thumb. The exact number depends on the model.</p></div>
+<div><h3>Are the token counts exact?</h3><p>No. They are estimated as one token per 2.5 characters, because logs are full of numbers and ids, which take more tokens than English text. The exact number depends on the model.</p></div>
 <div><h3>Can I use it in scripts?</h3><p>Yes. <code>--json</code> prints structured output, and a file name of <code>-</code> reads from standard input, as in <code>journalctl | logscan summarize -</code>.</p></div>
 </div>
 </section>

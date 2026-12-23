@@ -43,7 +43,7 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 | Argument | Default | Meaning |
 |---|---|---|
 | `file` | required | Path of the log |
-| `max_tokens` | 2000 | Approximate size of the summary |
+| `max_tokens` | 3400 | Approximate size of the summary |
 | `similarity` | 0.5 | How alike lines must be to share a pattern, from 0.0 to 1.0 |
 | `json` | false | Return JSON, which is longer than `max_tokens` suggests |
 | `times` | false | Show when each pattern was written, and its lines over time |
@@ -54,7 +54,7 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 |---|---|---|
 | `file` | required | Path of the log |
 | `since` | required | The time to compare before and after, on the log's own clock, such as `2026-12-04 15:10` |
-| `max_tokens` | 2000 | Approximate size of the result |
+| `max_tokens` | 3400 | Approximate size of the result |
 | `similarity` | 0.5 | How alike lines must be to share a pattern |
 | `json` | false | Return JSON |
 

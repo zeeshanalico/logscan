@@ -9,7 +9,7 @@ like errors first, and tells you how many patterns it left out.
 
 ```text
 $ logscan summarize app.log
-1,000,000 lines -> 9 patterns (showing 9, ~287 tokens)
+1,000,000 lines -> 9 patterns (showing 9, ~511 tokens)
 
 Most frequent:
   [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
@@ -91,8 +91,8 @@ Then ask, for example, *"Summarize /var/log/app.log and show me the rare errors.
 
 | Tool | Arguments (default) |
 |---|---|
-| `summarize` | `file`, `max_tokens` (2000), `similarity` (0.5), `json` (false), `times` (false) |
-| `diff` | `file`, `since`, `max_tokens` (2000), `similarity` (0.5), `json` (false) |
+| `summarize` | `file`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `times` (false) |
+| `diff` | `file`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false) |
 | `show` | `file`, `id`, `count` (5), `since` (none), `similarity` (0.5) |
 
 Arguments mean the same as in the CLI, and pattern ids work in both. Two differences: `file` can't

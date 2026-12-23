@@ -6,7 +6,7 @@ This is the whole summary of a 1,000,000-line, 65 MB log:
 
 ```console
 $ logscan summarize app.log
-1,000,000 lines -> 9 patterns (showing 9, ~287 tokens)
+1,000,000 lines -> 9 patterns (showing 9, ~511 tokens)
 
 Most frequent:
   [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>

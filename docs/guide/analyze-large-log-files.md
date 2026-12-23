@@ -14,7 +14,7 @@ logscan can write a realistic test log with an incident hidden in it, so you can
 $ logscan generate app.log
 wrote 1000000 lines to app.log
 $ logscan summarize app.log
-1,000,000 lines -> 9 patterns (showing 9, ~287 tokens)
+1,000,000 lines -> 9 patterns (showing 9, ~511 tokens)
 
 Most frequent:
   [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
@@ -35,7 +35,7 @@ Drill down: logscan show app.log <id>
 
 ## How to read the summary
 
-The first line says that 1,000,000 lines became 9 patterns, that all 9 are shown, and that the summary is about 287 tokens long.
+The first line says that 1,000,000 lines became 9 patterns, that all 9 are shown, and that the summary is about 511 tokens long.
 
 Each pattern line has the same parts:
 
