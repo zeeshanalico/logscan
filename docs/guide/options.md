@@ -74,7 +74,7 @@ This writes a made-up web service log with a hidden incident, for demos and test
 
 logscan first replaces numbers and ids, then finds the prefix that most lines share, such as a date, server name and process. The server name or thread in it may vary. logscan ignores that prefix and compares only the rest.
 
-Two lines can share a pattern only if they have the same number of words and start with the same two words after the prefix. If many different words appear in one of those places, such as user names, that place doesn't have to match. `--similarity` is the share of the words after the prefix that must match.
+Two lines can share a pattern only if they have the same number of words and start with the same two words after the prefix. If many different words appear in one of those places, such as user names, that place doesn't have to match. `--similarity` is the share of the words after the prefix that must match. Numbers, ids and other values count as words here, but matching values alone aren't enough: at least about half of the real words must match too.
 
 Some lines are kept apart whatever the similarity: lines with an error word or `warn` never join lines without one, lines of different levels stay separate if nearly every line has a level, and short messages that differ in one word, such as `link up` and `link down`, share a pattern only if there are more than 8 variants.
 
