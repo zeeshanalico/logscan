@@ -1,0 +1,16 @@
+log,event,lines,error_word,2000,500,8000
+BGL,E33,3,True,left out,left out,shown
+BGL,E55,60,True,shown,shown,shown
+BGL,E52,30,False,shown,left out,shown
+BGL,E23,1,True,shown,shown,shown
+BGL,E108,2,True,left out,left out,shown
+BGL,E112,1,False,shown,left out,shown
+BGL,E29,9,True,shown,left out,shown
+BGL,E111,6,False,left out,left out,shown
+BGL,E81,9,True,shown,left out,shown
+BGL,E60,5,True,left out,left out,shown
+BGL,E80,2,True,left out,left out,shown
+BGL,E31,2,True,left out,left out,shown
+BGL,E30,4,True,left out,left out,shown
+BGL,E32,8,True,left out,left out,shown
+BGL,E36,1,True,left out,left out,shown

@@ -1,0 +1,25 @@
+source,message
+PostgreSQL,FATAL: remaining connection slots are reserved for non-replication superuser connections
+Java,java.lang.OutOfMemoryError: Java heap space
+nginx,connect() failed (111: Connection refused) while connecting to upstream
+MySQL,Access denied for user 'app'@'10.0.4.17' (using password: YES)
+Go,panic: runtime error: invalid memory address or nil pointer dereference
+Linux kernel,"Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0)"
+Java,java.net.SocketTimeoutException: Read timed out
+Linux ext4,EXT4-fs error (device sda1): ext4_find_entry:1455: inode #2: comm ls: reading directory lblock 0
+Kubernetes,Back-off restarting failed container
+systemd,nginx.service: Failed with result 'exit-code'.
+Django,"django.db.utils.IntegrityError: duplicate key value violates unique constraint ""users_email_key"""
+MySQL,Aborted connection 42 to db: 'shop' user: 'app' host: '10.0.4.17' (Got timeout reading communication packets)
+Linux kernel,"Out of memory: Killed process 4321 (java) total-vm:8123456kB, anon-rss:4012345kB, file-rss:0kB, shmem-rss:0kB"
+Linux kernel,app[4321]: segfault at 0 ip 00007f3c5a1b2c3d sp 00007ffd1e2f3a40 rip 0000000000401136 in app[401000+1000]
+C library,No space left on device
+C library,Too many open files
+C library,Connection reset by peer
+Go,x509: certificate has expired or is not yet valid
+PostgreSQL,deadlock detected
+nginx,upstream prematurely closed connection while reading response header from upstream
+Linux kernel,BUG: soft lockup - CPU#3 stuck for 22s! [kworker/3:1:1234]
+Redis,Can't save in background: fork: Cannot allocate memory
+Shell,Segmentation fault (core dumped)
+nginx,worker process 4321 exited on signal 9
