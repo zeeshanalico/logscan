@@ -29,6 +29,19 @@ cargo install logscan-cli   # installs the `logscan` command
 cargo install logscan-mcp   # optional: the MCP server for AI agents
 ```
 
+## Claude Code plugin
+
+The easiest way to use logscan with Claude Code. You don't need Rust:
+
+```bash
+claude plugin marketplace add zeeshanalico/logscan
+claude plugin install logscan@logscan
+```
+
+Then start a new session and ask *"why did my app crash?"*. The plugin connects the server described
+[below](#use-it-from-an-ai-agent-mcp) and tells Claude when to use it.
+[More about the plugin](plugins/logscan/README.md).
+
 ## Quick start
 
 To build from a clone of this repository instead:
@@ -169,4 +182,6 @@ There is also a criterion benchmark on a different 500k-line input: `cargo bench
 logscan-core/   library: masking, Drain, summaries (+ criterion benches)
 logscan-cli/    the `logscan` binary
 logscan-mcp/    the `logscan-mcp` binary: MCP server for AI agents
+plugins/        the Claude Code plugin, listed in .claude-plugin/marketplace.json
+mcpb/           packs the server builds into the file that the plugin downloads
 ```
