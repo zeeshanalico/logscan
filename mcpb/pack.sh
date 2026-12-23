@@ -1,27 +1,25 @@
 #!/usr/bin/env bash
 # Packs the logscan-mcp builds into one MCP bundle, which the Claude Code plugin downloads. Runs on Linux.
 #
-#   mcpb/pack.sh <version> <builds> <output.mcpb>
+#   mcpb/pack.sh <builds> <output.mcpb>
 #
-# <builds> holds one folder per platform:
-#   win32-x64/logscan-mcp.exe
-#   darwin-arm64/logscan-mcp   darwin-x64/logscan-mcp
-#   linux-arm64/logscan-mcp    linux-x64/logscan-mcp
+# <builds> holds one folder per Rust target, e.g. <builds>/x86_64-apple-darwin/logscan-mcp.
 set -euo pipefail
 
-if [ $# -ne 3 ]; then
-  echo "usage: $0 <version> <builds> <output.mcpb>" >&2
+if [ $# -ne 2 ]; then
+  echo "usage: $0 <builds> <output.mcpb>" >&2
   exit 2
 fi
-version=$1
-builds=$2
-output=$(realpath -m "$3")
+builds=$1
+output=$(realpath -m "$2")
 here=$(cd "$(dirname "$0")" && pwd)
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/../Cargo.toml")
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-for file in win32-x64/logscan-mcp.exe {darwin,linux}-{arm64,x64}/logscan-mcp; do
+for file in x86_64-pc-windows-msvc/logscan-mcp.exe \
+  {x86_64,aarch64}-{apple-darwin,unknown-linux-musl}/logscan-mcp; do
   # Fails when a build is missing, so a release can't leave out a platform unnoticed.
   install -D -m 755 "$builds/$file" "$stage/server/$file"
 done

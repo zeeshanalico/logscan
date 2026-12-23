@@ -17,7 +17,7 @@
       "args": ["${__dirname}/server/launch.sh"],
       "platform_overrides": {
         "win32": {
-          "command": "${__dirname}/server/win32-x64/logscan-mcp.exe",
+          "command": "${__dirname}/server/x86_64-pc-windows-msvc/logscan-mcp.exe",
           "args": []
         }
       }

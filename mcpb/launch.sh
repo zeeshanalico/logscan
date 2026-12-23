@@ -4,13 +4,13 @@
 dir=$(dirname "$0")
 
 case $(uname -m) in
-  x86_64 | amd64) arch=x64 ;;
-  arm64 | aarch64) arch=arm64 ;;
+  x86_64 | amd64) arch=x86_64 ;;
+  arm64 | aarch64) arch=aarch64 ;;
   *) arch=unknown ;;
 esac
 case $(uname -s) in
-  Darwin) bin=$dir/darwin-$arch/logscan-mcp ;;
-  *) bin=$dir/linux-$arch/logscan-mcp ;;
+  Darwin) bin=$dir/$arch-apple-darwin/logscan-mcp ;;
+  *) bin=$dir/$arch-unknown-linux-musl/logscan-mcp ;;
 esac
 
 if [ ! -f "$bin" ]; then

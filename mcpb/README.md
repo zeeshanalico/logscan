@@ -4,9 +4,10 @@
 [MCPB format](https://github.com/modelcontextprotocol/mcpb). The [Claude Code plugin](../plugins/logscan)
 downloads it from a GitHub release, so users don't need Rust.
 
-- `manifest.json` tells the client how to start the server. `pack.sh` fills in the version.
+- `manifest.json` tells the client how to start the server. `pack.sh` fills in the version from
+  `Cargo.toml`.
 - `launch.sh` picks the build for the machine on macOS and Linux.
-- `pack.sh <version> <builds> <output.mcpb>` makes the bundle. It lists the files it expects.
+- `pack.sh <builds> <output.mcpb>` makes the bundle. It lists the files it expects.
 
 ## When you release
 
