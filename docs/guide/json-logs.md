@@ -1,0 +1,77 @@
+---
+title: How to analyze JSON logs from the command line
+order: 6
+---
+# How to analyze JSON logs
+
+logscan reads JSON logs without any setup. It finds the level and message in each line and groups by those, whatever the order of the fields. This works for JSON Lines (NDJSON) files, with one object on each line.
+
+Take this small log, `app.jsonl`, which mixes several styles:
+
+```json
+{"time":"2026-12-04T14:02:11Z","level":"info","msg":"job 7 done","worker":"a1"}
+{"time":"2026-12-04T14:02:12Z","level":"info","msg":"job 8 done","worker":"a2"}
+{"msg": "job 9 done", "level": "info", "time": "2026-12-04T14:02:13Z"}
+{"level":30,"time":1764856934000,"msg":"request done","status":200}
+{"level":30,"time":1764856935000,"msg":"request done","status":200}
+{"level":30,"time":1764856936000,"msg":"request done","error":"connection reset"}
+{"level":50,"time":1764856937000,"msg":"cannot reach database","host":"10.0.4.17"}
+{"log":"{\"level\":\"warn\",\"msg\":\"disk 91% full\"}\n","stream":"stdout","time":"2026-12-04T14:02:18Z"}
+plain text line from a startup script
+```
+
+```console
+$ logscan summarize app.jsonl
+9 lines -> 6 patterns (showing 6, ~129 tokens)
+
+Most frequent:
+  [4f293df6]           3x  33.3%  info job <NUM> done
+  [47d0d1f1]           2x  22.2%  info request done
+  [5ebfeb94]           1x  11.1%  !! info+error request done error=connection reset
+  [97c149c7]           1x  11.1%  !! error cannot reach database
+  [3864d975]           1x  11.1%  warn disk <NUM> full
+  [e2fa64a7]           1x  11.1%  plain text line from a startup script
+
+Drill down: logscan show app.jsonl <id>
+```
+
+- The three `job done` lines are one pattern, although one of them has its fields in a different order.
+- pino's numeric levels are turned into names: `30` is `info` and `50` is `error`.
+- `info+error` marks a line that was logged as `info` but has an error in it. It never shares a pattern with healthy lines.
+- The line that Docker wrapped in a `log` field is unwrapped.
+- The plain text line is handled as text, so mixed files work.
+
+`show` prints the original JSON with all its fields:
+
+```console
+$ logscan show app.jsonl 5ebfeb94
+[5ebfeb94] 1x  info+error request done error=connection reset
+first seen at line 6
+
+  {"level":30,"time":1764856936000,"msg":"request done","error":"connection reset"}
+```
+
+## Which fields it uses
+
+- **Level:** `level`, `severity`, `lvl`, `levelname`, `loglevel`, `log.level` and similar names.
+- **Message:** `message`, `msg`, `event`, `log`, `body`, `text` and similar names, including those of Serilog, loguru, Rust's `tracing` and Google Cloud.
+- **Errors:** `err`, `error`, `exception`, `stack_trace` and similar fields are added to the pattern when they have a value.
+
+Other fields, such as a user id or duration, are left out of the pattern. A line without a message is grouped by all of its fields.
+
+## JSON that it treats as plain text
+
+- **Objects spread over several lines.** Convert them to one per line first: `jq -c . pretty.json | logscan summarize -`
+- **JSON after a text prefix**, such as `2026-12-04 app: {"level":"info"}`. Remove the prefix with `sed` or `cut`.
+
+## Get the summary itself as JSON
+
+That is a different feature: `--json` changes the output, for any kind of log. This lists the rare patterns that look like errors:
+
+```console
+$ logscan summarize app.log --json | jq -r '.rare[] | select(.flagged) | "\(.count) \(.template)"'
+1 <ID>:<NUM>:<NUM> ERROR auth failed to refresh token: connection refused (upstream=<IP>:<NUM>)
+3 <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
+```
+
+See the [options reference](options.md#json-output) for the fields.

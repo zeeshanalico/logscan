@@ -23,6 +23,9 @@ Most other MCP clients take a JSON entry like this:
 | `summarize` | `file`, `max_tokens` (2000), `similarity` (0.5), `json` (false) |
 | `show` | `file`, `id`, `count` (5), `similarity` (0.5) |
 
+The [setup guide](https://github.com/zeeshanalico/logscan/blob/main/docs/guide/claude-code-mcp.md) has more on connecting a client and helping the agent use the
+tools well.
+
 Prefer absolute file paths. The server only reads files, but it can read any file your user account
 can.
 

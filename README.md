@@ -8,19 +8,21 @@ line into a *pattern*, then prints a summary that fits a token budget and always
 lines where incidents hide.
 
 ```text
-$ logscan summarize app.log --max-tokens 600
-1,000,000 lines -> 9 patterns (showing 9, ~420 tokens)
+$ logscan summarize app.log
+1,000,000 lines -> 9 patterns (showing 9, ~310 tokens)
 
 Most frequent:
-  [1c9e04a2]     699,812x  70.0%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
+  [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
   ...
 
 Rare (possible anomalies):
-  [7b31f0de]           3x  first at line 641,207  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
-      e.g. 2026-12-04T15:14:48.449Z FATAL worker panic: index out of range at src/handler.rs:88
   ...
+  [fd02fdbe]           3x  first at line 609,836  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
+      e.g. 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
 ```
-*(Illustrative output. Run the commands below to get real numbers.)*
+
+**[Read the user guide](docs/guide/README.md)** to analyze a large log file, find errors in a real one,
+reduce log tokens for Claude or ChatGPT, connect an AI agent, or look up an option.
 
 ## Install
 
@@ -37,6 +39,9 @@ The easiest way to use logscan with Claude Code. You don't need Rust:
 claude plugin marketplace add zeeshanalico/logscan
 claude plugin install logscan@logscan
 ```
+
+> **Not ready yet:** the plugin installs today, but its log tools work only once the first GitHub release
+> with downloads is out. Until then, install the server with Cargo as shown [below](#use-it-from-an-ai-agent-mcp).
 
 Then start a new session and ask *"why did my app crash?"*. The plugin connects the server described
 [below](#use-it-from-an-ai-agent-mcp) and tells Claude when to use it.
@@ -184,4 +189,5 @@ logscan-cli/    the `logscan` binary
 logscan-mcp/    the `logscan-mcp` binary: MCP server for AI agents
 plugins/        the Claude Code plugin, listed in .claude-plugin/marketplace.json
 mcpb/           packs the server builds into the file that the plugin downloads
+docs/guide/     user guide
 ```
