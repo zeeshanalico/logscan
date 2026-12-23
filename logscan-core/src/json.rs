@@ -12,6 +12,9 @@
 //! | `{"level":"info","msg":"done","err":"disk full"}`  | `info+error done err=disk full`     |
 //! | `{"level":"info","path":"/users/8"}`               | `info path=/users/<NUM>`            |
 //!
+//! A prefix that Docker, Kubernetes or syslog put in front of the object is left out, like the
+//! other fields (see [`prefix`](crate::prefix)).
+//!
 //! Three rules keep errors visible:
 //!
 //! - The level comes first, so it is part of Drain's bucket key and is never averaged away.
@@ -24,6 +27,7 @@ use std::borrow::Cow;
 use serde_json::Value;
 
 use crate::mask::mask_token;
+use crate::prefix::{self, Names};
 use crate::stamp::{self, Stamp};
 use crate::summary::looks_like_error;
 
@@ -120,7 +124,7 @@ struct Field {
 
 /// Masked tokens for a line that is a JSON object, or `None` if it should be read as text.
 pub(crate) fn tokenize_json(line: &str) -> Option<Vec<Cow<'static, str>>> {
-    let mut fields = parse_object(line)?;
+    let (_, mut fields) = parse_line(line)?;
     let mut message = take_message(&mut fields);
     for _ in 0..MAX_NESTING {
         let Some(mut inner) = message.as_deref().and_then(parse_object) else {
@@ -160,18 +164,36 @@ pub(crate) fn tokenize_json(line: &str) -> Option<Vec<Cow<'static, str>>> {
     (!tokens.is_empty()).then_some(tokens)
 }
 
-/// The time of a line that is a JSON object, or `None` if it should be read as text. The inner
-/// `None` means that the object has no time.
-pub(crate) fn time_field(line: &str) -> Option<Option<Stamp>> {
-    let fields = parse_object(line)?;
-    Some(TIME_FIELDS.iter().find_map(|name| {
+/// The prefix and the time of a line that is a JSON object, or `None` if it should be read as
+/// text. The time is `None` if the object has none.
+pub(crate) fn time_field(line: &str) -> Option<(&str, Option<Stamp>)> {
+    let (prefix, fields) = parse_line(line)?;
+    let time = TIME_FIELDS.iter().find_map(|name| {
         let field = fields.iter().find(|f| f.path == *name)?;
         match &field.value {
             Value::String(s) => stamp::parse_string(s),
             Value::Number(n) => stamp::from_epoch(n.as_f64()?),
             _ => None,
         }
-    }))
+    });
+    Some((prefix, time))
+}
+
+/// The prefix and the fields of a line that is a JSON object.
+fn parse_line(line: &str) -> Option<(&str, Vec<Field>)> {
+    if let Some(fields) = parse_object(line) {
+        return Some(("", fields));
+    }
+    let split = prefix::split(line)?;
+    let fields = parse_object(split.object)?;
+    // `order_shipped | {"id": 7}` looks like a container's line, but there the name matters. So
+    // the object must be able to stand alone, and to deny an error that the name suggests.
+    let complete = match split.names {
+        Names::None => true,
+        Names::Neutral => find_level(&fields).is_some() || find_message(&fields).is_some(),
+        Names::LikeError => find_level(&fields).is_some(),
+    };
+    complete.then_some((split.prefix, fields))
 }
 
 fn parse_object(s: &str) -> Option<Vec<Field>> {
@@ -210,26 +232,34 @@ fn flatten(path: String, value: Value, out: &mut Vec<Field>) {
 
 /// Remove and return the first non-blank string among `MESSAGE_FIELDS`.
 fn take_message(fields: &mut Vec<Field>) -> Option<String> {
-    let i = MESSAGE_FIELDS.iter().find_map(|name| {
-        fields.iter().position(|f| {
-            f.path == *name && matches!(&f.value, Value::String(s) if !s.trim().is_empty())
-        })
-    })?;
+    let i = find_message(fields)?;
     match fields.remove(i).value {
         Value::String(s) => Some(s),
         _ => None,
     }
 }
 
+fn find_message(fields: &[Field]) -> Option<usize> {
+    MESSAGE_FIELDS.iter().find_map(|name| {
+        fields.iter().position(|f| {
+            f.path == *name && matches!(&f.value, Value::String(s) if !s.trim().is_empty())
+        })
+    })
+}
+
 fn take_level(fields: &mut Vec<Field>) -> Option<String> {
-    let (i, level) = LEVEL_FIELDS.iter().find_map(|name| {
+    let (i, level) = find_level(fields)?;
+    fields.remove(i);
+    Some(level)
+}
+
+fn find_level(fields: &[Field]) -> Option<(usize, String)> {
+    LEVEL_FIELDS.iter().find_map(|name| {
         fields.iter().enumerate().find_map(|(i, f)| {
             let level = (f.path == *name).then(|| level_name(&f.value))??;
             Some((i, level))
         })
-    })?;
-    fields.remove(i);
-    Some(level)
+    })
 }
 
 fn level_name(value: &Value) -> Option<String> {
@@ -351,6 +381,40 @@ mod tests {
     }
 
     #[test]
+    fn a_known_prefix_makes_no_difference() {
+        for prefix in [
+            "",
+            "web_1  | ",
+            "2026-12-04T14:02:11.5Z ",
+            "web_1  | 2026-12-04T14:02:11.5Z ",
+            "[pod/web-7d9f/app] ",
+            "2026-12-04T14:02:11.5Z stderr F ",
+            "Dec  4 14:02:11 host app[71]: ",
+            // The level says more than the name.
+            "timeout-worker-1  | ",
+        ] {
+            for (object, expected) in [
+                (
+                    r#"{"level":"info","msg":"job 7 done"}"#,
+                    "info job <NUM> done",
+                ),
+                (r#"{"level":50,"msg":"boom"}"#, "error boom"),
+                (
+                    r#"{"level":"info","msg":"done","err":"disk full"}"#,
+                    "info+error done err=disk full",
+                ),
+            ] {
+                assert_eq!(tokens(&format!("{prefix}{object}")), expected, "{prefix}");
+            }
+        }
+        assert_eq!(tokens(r#"web_1 | {"msg":"up"}"#), "up");
+        assert_eq!(
+            tokens(r#"2026-12-04T14:02:11Z {"path":"/users/8"}"#),
+            "path=/users/<NUM>"
+        );
+    }
+
+    #[test]
     fn errors_outside_the_message_are_kept() {
         for (line, expected) in [
             (
@@ -412,6 +476,12 @@ mod tests {
             "{not json}",
             r#"{"level":"info","msg":"cut o"#,
             r#"INFO {"a":1}"#,
+            r#"ERROR payment failed {"level":"info","msg":"x"}"#,
+            r#"order_shipped | {"id":7}"#,
+            r#"payment_failed | {"msg":"order 7"}"#,
+            r#"web_1 | {"level":"info","msg":"cut o"#,
+            r#"web_1 | {"level":"info"} {"level":"info"}"#,
+            r#"web_1 | started"#,
             "[1, 2]",
             "{}",
             r#"{"a":null}"#,

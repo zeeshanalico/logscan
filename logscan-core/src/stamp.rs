@@ -68,14 +68,23 @@ enum Format {
 
 /// Find the timestamp of a log line.
 pub(crate) fn find(line: &str) -> Option<(Stamp, Layout)> {
-    if let Some(stamp) = json::time_field(line) {
-        let layout = Layout {
-            format: Format::Json,
-            word: 0,
-        };
-        return stamp.map(|s| (s, layout));
+    let Some((prefix, time)) = json::time_field(line) else {
+        return find_in_text(line);
+    };
+    let layout = Layout {
+        format: Format::Json,
+        word: 0,
+    };
+    let own = time.map(|stamp| (stamp, layout));
+    // Docker and Kubernetes stamp every line, text or JSON, with one clock that states its zone.
+    // The app's clock may be in another zone without saying so.
+    match find_in_text(prefix) {
+        Some((s, layout)) if s.detail == Detail::Full && s.offset.is_some() => Some((s, layout)),
+        other => own.or(other),
     }
+}
 
+fn find_in_text(line: &str) -> Option<(Stamp, Layout)> {
     let bytes = line.as_bytes();
     let mut words = 0;
     let mut at_boundary = true;
@@ -149,6 +158,14 @@ pub(crate) fn parse_typed(s: &str) -> Option<Stamp> {
         offset: None,
         detail,
     })
+}
+
+/// What follows a timestamp at the start of `s`.
+pub(crate) fn strip(s: &str) -> Option<&str> {
+    let mut cursor = Cursor::new(s.as_bytes());
+    cursor.date_time(false)?;
+    let rest = s.get(s.len() - cursor.rest.len()..)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(rest)
 }
 
 /// A timestamp in a JSON string.
@@ -545,6 +562,38 @@ mod tests {
         ] {
             assert_eq!(found(line), (WALL + ms, offset, Detail::Full), "{line}");
         }
+    }
+
+    #[test]
+    fn json_after_a_prefix() {
+        for (line, ms, offset) in [
+            (
+                r#"web_1  | {"time":"2026-12-04T14:02:11Z","msg":"up"}"#,
+                0,
+                Some(0),
+            ),
+            // The zone is only stated in front.
+            (
+                r#"web_1  | 2026-12-04T14:02:11.005Z {"time":"2026-12-04 16:02:11","msg":"up"}"#,
+                5,
+                Some(0),
+            ),
+            (
+                r#"2026-12-04T14:02:11.005Z stdout F {"msg":"up"}"#,
+                5,
+                Some(0),
+            ),
+            // syslog leaves out the year.
+            (
+                r#"Dec  4 14:02:10 host app[71]: {"time":"2026-12-04T14:02:11Z","msg":"up"}"#,
+                0,
+                Some(0),
+            ),
+        ] {
+            assert_eq!(found(line), (WALL + ms, offset, Detail::Full), "{line}");
+        }
+        let line = r#"Dec  4 14:02:11 host app[71]: {"msg":"up"}"#;
+        assert_eq!(found(line).2, Detail::MonthDay);
     }
 
     #[test]

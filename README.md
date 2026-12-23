@@ -109,7 +109,7 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
 1. **Masking** ([`mask.rs`](logscan-core/src/mask.rs)): variable parts become placeholders:
    `/api/users/8812` → `/api/users/<NUM>`, `ip=10.0.4.17:8443` → `ip=<IP>:<NUM>`.
    Tokens without digits aren't copied, so the common case allocates nothing.
-   A line that is a JSON object is first reduced to its level and message
+   A line that is a JSON object, also after a prefix such as `web_1 |`, is first reduced to its level and message
    ([`json.rs`](logscan-core/src/json.rs)), see [JSON logs](#json-logs).
 2. **Template mining** ([`drain.rs`](logscan-core/src/drain.rs)): an implementation of
    [Drain](https://jiemingzhu.github.io/pub/pjhe_icws2017.pdf). Lines are bucketed by token
@@ -152,7 +152,10 @@ level and message, whatever the spacing or field order:
 - Other fields are left out of the pattern. Example lines are always printed raw, so `show` still
   has them.
 - Lines without a message are grouped by all their fields.
-- A line that isn't one complete JSON object, such as JSON after a text prefix, is read as text.
+- A prefix that `docker logs -t`, `docker compose logs`, `kubectl logs --prefix`, Kubernetes or syslog
+  put in front of the JSON is left out of the pattern too ([`prefix.rs`](logscan-core/src/prefix.rs)).
+- Any other line that isn't one complete JSON object is read as text, such as
+  `ERROR payment failed {"order": 7}`, where the words in front are the message.
 
 ## Design decisions
 

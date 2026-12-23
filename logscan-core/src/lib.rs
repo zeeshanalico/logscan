@@ -8,7 +8,8 @@
 //!
 //! Pipeline, for text that [`decode`] can make from the raw bytes of a file:
 //! 1. [`mask`]: replace variable-looking tokens (numbers, IPs, hex ids) with placeholders.
-//!    A line that is a JSON object is first reduced to its level and message.
+//!    A line that is a JSON object, also after a prefix such as `web_1 |`, is first reduced to
+//!    its level and message.
 //! 2. [`drain`]: group masked lines into templates with the Drain algorithm, ignoring the
 //!    header (timestamp, host, process, ...) that most lines share,
 //!    running independent chunks in parallel with rayon and merging the results.
@@ -25,6 +26,7 @@ mod fnv;
 mod header;
 mod json;
 pub mod mask;
+mod prefix;
 mod stamp;
 pub mod summary;
 mod timeline;

@@ -71,7 +71,7 @@ The timeouts lasted from 15:10:00 to 15:12:19. The numbers count the lines in ea
 
 ## Which timestamps are read
 
-The timestamp must be near the start of the line, or in a time field of a [JSON line](json-logs.md).
+The timestamp must be near the start of the line, or in a time field of a [JSON line](json-logs.md). If Docker or Kubernetes put a time with a zone in front of the JSON, that one is used.
 
 | Format | Example |
 |---|---|

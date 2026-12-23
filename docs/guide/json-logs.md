@@ -59,10 +59,26 @@ first seen at line 6
 
 Other fields, such as a user id or duration, are left out of the pattern. A line without a message is grouped by all of its fields.
 
+## JSON from Docker, Kubernetes and syslog
+
+These put a prefix in front of each line. It is left out of the pattern, so the result is the same as without it:
+
+| Written by | Example |
+|---|---|
+| `docker compose logs` | `web_1  \| {"level":"info","msg":"up"}` |
+| `docker compose logs -t` | `web_1  \| 2026-12-04T14:02:11.123Z {"level":"info","msg":"up"}` |
+| `docker logs -t` | `2026-12-04T14:02:11.123Z {"level":"info","msg":"up"}` |
+| `kubectl logs --prefix` | `[pod/web-7d9f/app] {"level":"info","msg":"up"}` |
+| Kubernetes, in `/var/log/containers` | `2026-12-04T14:02:11.123Z stdout F {"level":"info","msg":"up"}` |
+| syslog, `journalctl` | `Dec  4 14:02:11 host app[71]: {"level":"info","msg":"up"}` |
+
+- The same message from two containers is one pattern. `show` prints the full lines, so you can see which container wrote them.
+- If there is a name in front, the JSON must have a level or a message. Otherwise the line is read as text, because the name may be what tells the lines apart, as in `order_shipped | {"id": 7}`.
+
 ## JSON that it treats as plain text
 
 - **Objects spread over several lines.** Convert them to one per line first: `jq -c . pretty.json | logscan summarize -`
-- **JSON after a text prefix**, such as `2026-12-04 app: {"level":"info"}`. Remove the prefix with `sed` or `cut`.
+- **JSON after other text**, such as `ERROR payment failed {"order": 7}`. The words in front are usually the message, so they are kept. If they are only a prefix that isn't in the table above, remove it with `sed` or `cut`.
 
 ## Get the summary itself as JSON
 
