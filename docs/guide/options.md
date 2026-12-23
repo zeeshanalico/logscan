@@ -61,9 +61,9 @@ This prints all lines that have the id of one request, in order of time. [Follow
 
 ## logscan watch
 
-`logscan watch [OPTIONS] <FILE>`
+`logscan watch [OPTIONS] <FILE>...`
 
-This waits for new lines in a log and prints each new kind of error once, and known ones that surge. [Watch a live log for new errors](watch-a-live-log.md) explains the output. `<FILE>` is one file that isn't compressed, or `-` for a pipe. It runs until you press Ctrl+C or the pipe ends.
+This waits for new lines in logs and prints each new kind of error once, and known ones that surge. [Watch a live log for new errors](watch-a-live-log.md) explains the output. `<FILE>` is a file that isn't compressed, a folder to watch all logs in it, or `-` for a pipe. You can give several. It runs until you press Ctrl+C, or until the pipe ends if there is nothing else to watch. Several files and folders need version 0.6.0 or newer.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -178,7 +178,7 @@ Each pattern has `id`, `template`, `flagged`, `example` and `location` as above,
 
 Each entry has its `file` (with several files or a folder), `line`, number of `lines`, `time`, `after_ms` since the first entry, `flagged` and `text`. A stack trace has only its error as `text`, and a `location` as above. `notes` is the same as for `summarize`.
 
-`logscan watch --json` prints one object per line, with the `line` number, `flagged`, `template`, `example` and `location` as above. If it is a known error that surges, there is also a `surge` with the number of entries in the `last_minute` and `per_minute_before`.
+`logscan watch --json` prints one object per line, with the `line` number, `flagged`, `template`, `example` and `location` as above, and the `file` if you gave several files or a folder. If it is a known error that surges, there is also a `surge` with the number of entries in the `last_minute` and `per_minute_before`.
 
 ## Exit codes
 

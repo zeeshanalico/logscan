@@ -156,6 +156,15 @@ impl Header {
             .count()
     }
 
+    /// The length of the whole header, if this line of another log seems to have it too, apart from
+    /// a few words such as the host.
+    pub fn skip_similar<T: AsRef<str>>(&self, tokens: &[T]) -> Option<usize> {
+        let n = self.columns.len();
+        let columns = self.columns.iter().zip(tokens);
+        let same = columns.filter(|(c, t)| c.matches((*t).as_ref())).count();
+        (tokens.len() > n && same * 2 >= n).then_some(n)
+    }
+
     /// The levels among the first `skip` tokens of a line.
     pub fn levels<'t, T: AsRef<str>>(
         &'t self,

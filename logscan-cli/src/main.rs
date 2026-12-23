@@ -112,10 +112,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Wait for new lines in a log, and print each new kind of error once, and known ones that surge
+    /// Wait for new lines in logs, and print each new kind of error once, and known ones that surge
     Watch {
-        /// Log file that is being written, or "-" for stdin
-        file: PathBuf,
+        /// Log files that are being written, or folders of them ("-" for stdin)
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
         /// Print every new pattern, not only those that look like errors or trouble
         #[arg(long)]
         all: bool,
@@ -267,12 +268,11 @@ fn main() -> Result<()> {
             }
         }
         Command::Watch {
-            file,
+            files,
             all,
             json,
             similarity,
-        } => watch::run(&file, config_with(similarity)?, all, json)
-            .with_context(|| format!("watching {}", file.display()))?,
+        } => watch::run(&files, config_with(similarity)?, all, json)?,
         Command::Generate { out, lines, seed } => {
             generate::write_sample(&out, lines, seed)
                 .with_context(|| format!("writing {}", out.display()))?;
