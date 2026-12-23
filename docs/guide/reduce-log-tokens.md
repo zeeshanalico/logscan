@@ -35,28 +35,28 @@ An AI agent that can run tools doesn't need the copying. See [Use logscan with C
 
 ## Choose a token budget
 
-`--max-tokens` sets the approximate size of the summary. The default is 2,000. If not everything fits, logscan gives up to half of the space to the most frequent patterns, then lists rare ones, errors first, and tells you how many it left out:
+`--max-tokens` sets the approximate size of the summary. The default is 2,000. If not everything fits, logscan gives up to half of the space to the most frequent patterns, then lists errors, rare ones first, then other rare lines, and tells you how many it left out:
 
 ```console
 $ logscan summarize app.log --max-tokens 200
-1,000,000 lines -> 9 patterns (showing 5, ~187 tokens)
+1,000,000 lines -> 9 patterns (showing 5, ~193 tokens)
 
 Most frequent:
   [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
   [fac50b21]      99,799x  10.0%  <ID>:<NUM>:<NUM> INFO http POST /api/orders <NUM> <NUM> user_id=<NUM>
-  [b67d3590]      79,152x   7.9%  <ID>:<NUM>:<NUM> DEBUG cache hit <*>
-  [dd2ca0fc]      49,659x   5.0%  <ID>:<NUM>:<NUM> INFO worker job <NUM> completed in <NUM>
+  [8acb9af1]      79,152x   7.9%  <ID>:<NUM>:<NUM> DEBUG cache hit key=session:<HEX>
 
 Rare (possible anomalies):
-  [6edb4516]           1x  first at line 333,334  !! <ID>:<NUM>:<NUM> ERROR auth failed to refresh token: connection refused (upstream=<IP>:<NUM>)
-      e.g. 2026-12-04T14:38:53.331Z ERROR auth failed to refresh token: connection refused (upstream=10.0.4.17:8443)
+  [6edb4516]           1x  first at line 333,334  !! 2026-12-04T14:38:53.331Z ERROR auth failed to refresh token: connection refused (upstream=10.0.4.17:8443)
+  [fd02fdbe]           3x  first at line 609,836  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
+      e.g. 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
 
 (4 more patterns omitted to fit the token budget; raise --max-tokens to see them)
 
 Drill down: logscan show app.log <id>
 ```
 
-Here the budget was too small: the crash and the database timeouts are among the 4 patterns left out. If the last lines say that patterns were omitted, raise the limit before you conclude that nothing is wrong.
+Here the budget was too small: the database timeouts are among the 4 patterns left out. If the last lines say that patterns were omitted, raise the limit before you conclude that nothing is wrong.
 
 ## Why not just grep for "error"?
 

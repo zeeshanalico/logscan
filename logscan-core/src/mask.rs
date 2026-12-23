@@ -15,6 +15,7 @@
 //! | `550e8400-e29b-41d4-…` | `<HEX>`                |
 //! | `replica-3`            | `<ID>`                 |
 //! | `18:01:47,978`         | `<NUM>:<NUM>:<NUM>`    |
+//! | `Sun Dec 04`           | `<DAY> <MONTH> <NUM>`  |
 //!
 //! Commas separate values unless the whole comma-joined run is a number with
 //! thousands separators. A list that happens to look like one (`80,443`) is
@@ -23,6 +24,10 @@
 //! The comma after the seconds of a time is a decimal comma, as log4j and Python's `logging`
 //! write it. Read as thousands, `47,978` would be one number but `07,978` two, and the same
 //! message would end up in two patterns.
+//!
+//! A group in square brackets near the start of a line, such as `[Sun Dec 04 04:47:44 2005]` or
+//! the thread `[IPC Server handler 19 on 62270]`, is one token, so that its number of words
+//! doesn't move the message behind it.
 //!
 //! Tokens without digits are returned borrowed (no allocation), which is the
 //! common case and keeps this hot path cheap.
@@ -34,9 +39,108 @@ pub const IP: &str = "<IP>";
 pub const HEX: &str = "<HEX>";
 pub const ID: &str = "<ID>";
 
+pub const DAY: &str = "<DAY>";
+pub const MONTH: &str = "<MONTH>";
+
+/// A bracketed group must open within this many tokens from the start of the line ...
+const GROUP_START: usize = 6;
+/// ... and have at most this many words.
+const GROUP_WORDS: usize = 8;
+
 /// Split a line on whitespace and mask every token.
 pub fn tokenize(line: &str) -> Vec<Cow<'_, str>> {
-    line.split_whitespace().map(mask_token).collect()
+    let mut out: Vec<Cow<'_, str>> = Vec::with_capacity(16);
+    let mut words = line.split_whitespace().peekable();
+    let mut previous = "";
+    // Where an unfinished group starts in `out`, and how many brackets are open.
+    let mut group: Option<(usize, i32)> = None;
+    while let Some(word) = words.next() {
+        let next = words.peek().copied().unwrap_or_default();
+        out.push(mask_calendar(previous, word, next).unwrap_or_else(|| mask_token(word)));
+        previous = word;
+
+        if group.is_none() && out.len() <= GROUP_START && word.starts_with('[') {
+            group = Some((out.len() - 1, 0));
+        }
+        if let Some((start, open)) = &mut group {
+            *open += word.bytes().map(bracket).sum::<i32>();
+            if *open <= 0 {
+                if out.len() - *start > 1 {
+                    let joined = out[*start..].join(" ");
+                    out.truncate(*start);
+                    out.push(Cow::Owned(joined));
+                }
+                group = None;
+            } else if out.len() - *start >= GROUP_WORDS {
+                group = None;
+            }
+        }
+    }
+    out
+}
+
+fn bracket(b: u8) -> i32 {
+    i32::from(b == b'[') - i32::from(b == b']')
+}
+
+/// Mask the name of a day or month if the words around it show that it is part of a date:
+/// `Dec 04`, `04 Dec`, `Sun Dec 04`, but not `May fail`.
+fn mask_calendar(previous: &str, word: &str, next: &str) -> Option<Cow<'static, str>> {
+    let name = word.trim_start_matches(['[', '(']);
+    // Cheap check first: this runs for every word.
+    if !(3..=10).contains(&name.len()) || !name.as_bytes()[0].is_ascii_uppercase() {
+        return None;
+    }
+    let before = &word[..word.len() - name.len()];
+    let name = name.trim_end_matches(',');
+    let after = &word[before.len() + name.len()..];
+    let next_is_number = next.starts_with(|c: char| c.is_ascii_digit());
+    let placeholder = if is_month(name) {
+        let previous_is_number = !previous.is_empty()
+            && previous
+                .trim_start_matches(['[', '('])
+                .bytes()
+                .all(|b| b.is_ascii_digit());
+        (next_is_number || previous_is_number).then_some(MONTH)?
+    } else if is_day(name) {
+        (next_is_number || is_month(next)).then_some(DAY)?
+    } else {
+        return None;
+    };
+    Some(Cow::Owned(format!("{before}{placeholder}{after}")))
+}
+
+fn is_month(s: &str) -> bool {
+    let rest = match s.as_bytes().get(..3) {
+        Some(b"Jan") => "uary",
+        Some(b"Feb") => "ruary",
+        Some(b"Mar") => "ch",
+        Some(b"Apr") => "il",
+        Some(b"May") => "",
+        Some(b"Jun") => "e",
+        Some(b"Jul") => "y",
+        Some(b"Aug") => "ust",
+        Some(b"Sep") => "tember",
+        Some(b"Oct") => "ober",
+        Some(b"Nov") => "ember",
+        Some(b"Dec") => "ember",
+        _ => return false,
+    };
+    s.len() == 3 || s[3..] == *rest
+}
+
+fn is_day(s: &str) -> bool {
+    let rest = match s.as_bytes().get(..3) {
+        Some(b"Mon") => "day",
+        Some(b"Tue") => "sday",
+        Some(b"Wed") => "nesday",
+        Some(b"Thu") => "rsday",
+        Some(b"Fri") => "day",
+        Some(b"Sat") => "urday",
+        Some(b"Sun") => "day",
+        _ => return false,
+    };
+    s.len() == 3 || s[3..] == *rest
 }
 
 /// Mask a single token. See the module docs for examples.
@@ -61,6 +165,10 @@ pub fn mask_token(tok: &str) -> Cow<'_, str> {
 /// separators within one number, as a decimal comma after seconds or as separators between
 /// values. `before` is the part of the token before the segment.
 fn mask_segment(before: &str, seg: &str, out: &mut String) {
+    if !seg.as_bytes().contains(&b',') {
+        out.push_str(classify(before, seg)); // the usual case
+        return;
+    }
     // Trailing commas are punctuation: `processed 1,204, skipped 3`.
     let body = seg.trim_end_matches(',');
     let after_minutes = body.as_bytes().get(2) == Some(&b',') && ends_with_minutes(before);
@@ -68,7 +176,7 @@ fn mask_segment(before: &str, seg: &str, out: &mut String) {
         if body[3..].bytes().all(|b| b.is_ascii_digit()) {
             out.push_str(NUM); // the usual case, without a copy
         } else {
-            out.push_str(classify(&body.replace(',', ".")));
+            out.push_str(classify(before, &body.replace(',', ".")));
         }
     } else if !after_minutes && is_grouped_number(body) {
         out.push_str(NUM);
@@ -77,7 +185,7 @@ fn mask_segment(before: &str, seg: &str, out: &mut String) {
             if i > 0 {
                 out.push(',');
             }
-            out.push_str(classify(part));
+            out.push_str(classify(before, part));
         }
     }
     out.push_str(&seg[body.len()..]);
@@ -96,9 +204,14 @@ fn has_digit(s: &str) -> bool {
 }
 
 /// Return the placeholder for a segment, or the segment itself if it has no digits.
-fn classify(seg: &str) -> &str {
+fn classify<'a>(before: &str, seg: &'a str) -> &'a str {
     if !has_digit(seg) {
-        seg
+        // `17/Jun/2026` in the access logs of web servers. The token has digits elsewhere.
+        if before.ends_with('/') && is_month(seg) {
+            MONTH
+        } else {
+            seg
+        }
     } else if is_ipv4(seg) {
         IP
     } else if is_number(seg) {
@@ -236,6 +349,42 @@ mod tests {
         // Not after a time.
         assert_eq!(mask_token("10.0.4.17:8080,8443"), "<IP>:<NUM>,<NUM>");
         assert_eq!(mask_token("total:1,204"), "total:<NUM>");
+    }
+
+    fn masked(line: &str) -> String {
+        tokenize(line).join(" ")
+    }
+
+    #[test]
+    fn days_and_months_are_masked_in_dates_only() {
+        for (line, expected) in [
+            ("Jun 14 combo", "<MONTH> <NUM> combo"),
+            ("Jul  2 combo", "<MONTH> <NUM> combo"),
+            ("at Sun Jul 17 2005", "at <DAY> <MONTH> <NUM> <NUM>"),
+            ("Sun, 04 Dec 2005", "<DAY>, <NUM> <MONTH> <NUM>"),
+            ("Sunday 4 December", "<DAY> <NUM> <MONTH>"),
+            (
+                "[17/Jun/2026:10:00:01 +0000] x",
+                "[<NUM>/<MONTH>/<NUM>:<NUM>:<NUM>:<NUM> <NUM>] x",
+            ),
+            ("May fail on Sun hardware", "May fail on Sun hardware"),
+            ("Marked 7 rows", "Marked <NUM> rows"),
+        ] {
+            assert_eq!(masked(line), expected);
+        }
+    }
+
+    #[test]
+    fn a_bracketed_group_near_the_start_is_one_token() {
+        let count = |line| tokenize(line).len();
+        assert_eq!(count("[Sun Dec 04 04:47:44 2005] [error] down"), 3);
+        assert_eq!(count("10:00:00 INFO [main] up"), 4);
+        assert_eq!(count("10:00:00 INFO [IPC handler 19 on 62270] up"), 4);
+        assert_eq!(count("[a [b c] d] up"), 2);
+        // Never closed, or too long to be a field.
+        assert_eq!(count("[a b c"), 3);
+        assert_eq!(count("[a b c d e f g h i] up"), 10);
+        assert_eq!(count("1 2 3 4 5 6 [a b]"), 8);
     }
 
     #[test]

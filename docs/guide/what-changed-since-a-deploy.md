@@ -60,7 +60,7 @@ If the log doesn't say which time zone it is in, logscan can't convert a time th
 
 ```console
 $ logscan summarize app.log --times
-1,000,000 lines -> 9 patterns (showing 9, ~587 tokens)
+1,000,000 lines -> 9 patterns (showing 9, ~566 tokens)
 Written from 2026-12-04 14:00:00Z to 2026-12-04 15:56:39Z. After each |: lines per 10m, from 14:00:00
 ...
   [31d6dd9b]       6,659x   0.7%  !! <ID>:<NUM>:<NUM> ERROR db query timeout after <NUM> on pool <ID>

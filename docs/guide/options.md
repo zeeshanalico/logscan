@@ -59,9 +59,11 @@ This writes a made-up web service log with a hidden incident, for demos and test
 
 ## Choosing a similarity
 
-logscan first replaces numbers and ids, then finds the prefix that more than half of the lines share, such as a date, server name and process. It ignores that prefix and compares only the rest.
+logscan first replaces numbers and ids, then finds the prefix that most lines share, such as a date, server name and process. The server name or thread in it may vary. logscan ignores that prefix and compares only the rest.
 
 Two lines can share a pattern only if they have the same number of words and start with the same two words after the prefix. If many different words appear in one of those places, such as user names, that place doesn't have to match. `--similarity` is the share of the words after the prefix that must match.
+
+Some lines are kept apart whatever the similarity: lines with an error word or `warn` never join lines without one, lines of different levels stay separate if nearly every line has a level, and short messages that differ in one word, such as `link up` and `link down`, share a pattern only if there are more than 8 variants.
 
 The default suits most logs.
 
@@ -76,9 +78,9 @@ This is how many patterns four real 2,000-line logs from [Loghub](https://github
 | Log | 0.5 | 0.7 | 0.9 |
 |---|---|---|---|
 | OpenSSH | 24 | 25 | 128 |
-| Apache errors | 12 | 12 | 12 |
-| ZooKeeper | 62 | 63 | 73 |
-| Hadoop | 98 | 121 | 136 |
+| Apache errors | 6 | 6 | 6 |
+| ZooKeeper | 51 | 52 | 52 |
+| Hadoop | 102 | 102 | 117 |
 
 [Find errors in a real log](find-errors-in-a-log.md#3-know-what-a-summary-can-hide) shows an example of raising it.
 

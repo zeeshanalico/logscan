@@ -14,20 +14,19 @@ logscan can write a realistic test log with an incident hidden in it, so you can
 $ logscan generate app.log
 wrote 1000000 lines to app.log
 $ logscan summarize app.log
-1,000,000 lines -> 9 patterns (showing 9, ~310 tokens)
+1,000,000 lines -> 9 patterns (showing 9, ~287 tokens)
 
 Most frequent:
   [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
   [fac50b21]      99,799x  10.0%  <ID>:<NUM>:<NUM> INFO http POST /api/orders <NUM> <NUM> user_id=<NUM>
-  [b67d3590]      79,152x   7.9%  <ID>:<NUM>:<NUM> DEBUG cache hit <*>
+  [8acb9af1]      79,152x   7.9%  <ID>:<NUM>:<NUM> DEBUG cache hit key=session:<HEX>
   [dd2ca0fc]      49,659x   5.0%  <ID>:<NUM>:<NUM> INFO worker job <NUM> completed in <NUM>
   [2c7dacec]      39,913x   4.0%  <ID>:<NUM>:<NUM> WARN http GET /api/search <NUM> rate limited ip=<IP>
   [1523cc92]      29,982x   3.0%  <ID>:<NUM>:<NUM> INFO db pool stats active=<NUM> idle=<NUM>
   [31d6dd9b]       6,659x   0.7%  !! <ID>:<NUM>:<NUM> ERROR db query timeout after <NUM> on pool <ID>
 
 Rare (possible anomalies):
-  [6edb4516]           1x  first at line 333,334  !! <ID>:<NUM>:<NUM> ERROR auth failed to refresh token: connection refused (upstream=<IP>:<NUM>)
-      e.g. 2026-12-04T14:38:53.331Z ERROR auth failed to refresh token: connection refused (upstream=10.0.4.17:8443)
+  [6edb4516]           1x  first at line 333,334  !! 2026-12-04T14:38:53.331Z ERROR auth failed to refresh token: connection refused (upstream=10.0.4.17:8443)
   [fd02fdbe]           3x  first at line 609,836  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
       e.g. 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
 
@@ -36,7 +35,7 @@ Drill down: logscan show app.log <id>
 
 ## How to read the summary
 
-The first line says that 1,000,000 lines became 9 patterns, that all 9 are shown, and that the summary is about 310 tokens long.
+The first line says that 1,000,000 lines became 9 patterns, that all 9 are shown, and that the summary is about 287 tokens long.
 
 Each pattern line has the same parts:
 
@@ -46,7 +45,7 @@ Each pattern line has the same parts:
 | Count | `6,659x` | How many lines match |
 | Share | `0.7%` | Share of all lines. Rare patterns show the first line number instead |
 | `!!` | `!!` | The pattern contains a word such as error, fatal, panic, exception, fail, timeout, refused, denied, critical or abort |
-| Pattern | `ERROR db query timeout after <NUM>` | The line, with the parts that change replaced |
+| Pattern | `ERROR db query timeout after <NUM>` | The line, with the parts that change replaced. A rare pattern with a single line shows that line as it is |
 
 The replaced parts are:
 
@@ -56,11 +55,12 @@ The replaced parts are:
 | `<IP>` | An IPv4 address | `10.0.4.17` |
 | `<HEX>` | A hex value or UUID, or a date such as `2026-12-04` | `0x7ffee4a1` |
 | `<ID>` | Any other text with a digit in it | `replica-3` |
+| `<DAY>`, `<MONTH>` | The name of a day or month in a date | `Sun`, `Dec` |
 | `<*>` | A word that differs between the lines in the group | `root`, `admin` |
 
 So the `<ID>:<NUM>:<NUM>` at the start of each pattern above is the timestamp, such as `2026-12-04T15:11:08.845Z`.
 
-**Most frequent** is what the system normally does. **Rare** lists patterns that make up less than 0.1% of the log, those marked `!!` first, each with a real example line. Start there when you investigate a problem. Logs of 1,000 lines or fewer have no rare section, because even one line is more than 0.1%.
+**Most frequent** is what the system normally does. **Rare** lists patterns that make up less than 0.1% of the log, and single lines, those marked `!!` first, each with a real example line. Start there when you investigate a problem.
 
 ## See the lines behind a pattern
 

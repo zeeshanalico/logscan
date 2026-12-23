@@ -3,7 +3,7 @@
 Ask *"why did my app crash?"* and Claude reads the whole log, even if it has millions of lines.
 
 The plugin contains the [logscan](https://github.com/zeeshanalico/logscan) server, which groups log
-lines into a few patterns and keeps rare errors visible, and a skill that tells Claude when and how to
+lines into a few patterns and lists rare errors first, and a skill that tells Claude when and how to
 use it.
 
 ## Install

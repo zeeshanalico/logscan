@@ -6,8 +6,8 @@ description: Find out from log files why an app crashed, failed, slowed down or 
 # Analyze logs with logscan
 
 The logscan server has these tools. `summarize` groups every line of a log file into patterns and
-returns a short summary that keeps rare lines visible. `show` prints raw lines for one pattern.
-Newer versions also have `diff`, which compares a log before and after a time.
+returns a short summary that puts rare lines that look like errors first. `show` prints raw lines for
+one pattern. Newer versions also have `diff`, which compares a log before and after a time.
 Prefer them to `grep` on a big log, because `grep` only finds errors you already know to look for.
 
 ## 1. Find the log
@@ -36,7 +36,8 @@ Call `summarize` with the absolute path. In the result:
 - `first at line N` says where the pattern first appears.
 - Placeholders such as `<NUM>`, `<IP>` and `<*>` stand for the parts that vary.
 
-If patterns were left out of the summary, raise `max_tokens`. If one pattern mixes unrelated
+If patterns were left out of the summary, raise `max_tokens`: a rare line without a word such as
+"error" or "failed" is the first to be left out. If one pattern mixes unrelated
 messages, raise `similarity` (default 0.5), and pass the same value to `show`.
 
 If `summarize` has a `times` argument, set it to see when each pattern started and stopped.

@@ -164,6 +164,11 @@ pub(crate) fn tokenize_json(line: &str) -> Option<Vec<Cow<'static, str>>> {
     (!tokens.is_empty()).then_some(tokens)
 }
 
+/// Is the line a JSON object that [`tokenize_json`] understands?
+pub(crate) fn is_json(line: &str) -> bool {
+    tokenize_json(line).is_some()
+}
+
 /// The prefix and the time of a line that is a JSON object, or `None` if it should be read as
 /// text. The time is `None` if the object has none.
 pub(crate) fn time_field(line: &str) -> Option<(&str, Option<Stamp>)> {

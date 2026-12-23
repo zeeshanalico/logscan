@@ -22,15 +22,20 @@ plain text line from a startup script
 
 ```console
 $ logscan summarize app.jsonl
-9 lines -> 6 patterns (showing 6, ~129 tokens)
+9 lines -> 6 patterns (showing 6, ~204 tokens)
 
 Most frequent:
   [4f293df6]           3x  33.3%  info job <NUM> done
   [47d0d1f1]           2x  22.2%  info request done
-  [5ebfeb94]           1x  11.1%  !! info+error request done error=connection reset
-  [97c149c7]           1x  11.1%  !! error cannot reach database
-  [3864d975]           1x  11.1%  warn disk <NUM> full
-  [e2fa64a7]           1x  11.1%  plain text line from a startup script
+
+Rare (possible anomalies):
+  [5ebfeb94]           1x  first at line 6  !! info+error request done error=connection reset
+      e.g. {"level":30,"time":1764856936000,"msg":"request done","error":"connection reset"}
+  [97c149c7]           1x  first at line 7  !! error cannot reach database
+      e.g. {"level":50,"time":1764856937000,"msg":"cannot reach database","host":"10.0.4.17"}
+  [3864d975]           1x  first at line 8  warn disk <NUM> full
+      e.g. {"log":"{\"level\":\"warn\",\"msg\":\"disk 91% full\"}\n","stream":"stdout","time":"2026-12-04T14:02:18Z"}
+  [e2fa64a7]           1x  first at line 9  plain text line from a startup script
 
 Drill down: logscan show app.jsonl <id>
 ```

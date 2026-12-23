@@ -8,6 +8,12 @@
 //!    `matching tokens / length >= similarity`.
 //! 3. When a line joins a template, positions that differ become `<*>`.
 //!
+//! Two kinds of lines are kept apart although Drain would put them together. Lines with an
+//! error-like word, or with `warn`, never share a template with lines without one. And in a short message one
+//! different word can change the meaning (`link up`, `link down`), so a bucket of
+//! short messages starts out with a template for each. Only when it has more than a few does it
+//! turn into a normal bucket.
+//!
 //! Drain assumes that the header (timestamp, host, process, ...) was cut off beforehand.
 //! Here [`parse`] and [`parse_parallel`] find the header that most lines share, and steps 1
 //! and 2 look only at the tokens after it. Templates still contain it.
@@ -20,6 +26,7 @@
 //! into one final Drain. Masking and matching, the expensive parts, run in parallel;
 //! the merge step only sees a few templates per chunk.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -28,10 +35,17 @@ use crate::fnv::Fnv;
 use crate::header::Header;
 use crate::json::tokenize_json;
 use crate::mask::tokenize;
+use crate::summary::Severity;
 use crate::timeline::{Slots, Tally, Timeline};
 
 /// Placeholder for template positions that vary between lines.
 pub const WILDCARD: &str = "<*>";
+
+/// In messages of at most this many tokens, one word is a large part of what they say.
+const SHORT_MESSAGE: usize = 4;
+/// Short messages with this many variants or fewer keep them all: `link up` and `link down`.
+/// More variants than that are more likely to be values, such as user names.
+const MAX_VARIANTS: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -65,6 +79,11 @@ pub struct Cluster {
     pub first_line: usize,
     /// The first few raw lines that matched.
     pub examples: Vec<String>,
+    /// The lines contain an error-like word (error, panic, timeout, ...). Lines that do never
+    /// share a pattern with lines that don't.
+    pub flagged: bool,
+    /// The same for `warn`.
+    pub(crate) warning: bool,
     /// When the lines were written, if that was asked for.
     pub(crate) tally: Option<Tally>,
 }
@@ -93,9 +112,17 @@ impl Cluster {
 pub struct Drain {
     config: Config,
     header: Arc<Header>,
-    /// Bucket key (token count + prefix tokens) -> indices into `clusters`.
-    groups: std::collections::HashMap<u64, Vec<usize>>,
+    /// Bucket key (token count + prefix tokens) -> bucket.
+    groups: std::collections::HashMap<u64, Bucket>,
     clusters: Vec<Cluster>,
+}
+
+#[derive(Default)]
+struct Bucket {
+    /// Indices into `clusters`.
+    clusters: Vec<usize>,
+    /// A bucket of short messages that had too many variants to keep them apart.
+    merged: bool,
 }
 
 impl Drain {
@@ -114,16 +141,16 @@ impl Drain {
 
     /// Add one raw log line, plain text or JSON. `line_no` is 1-based.
     pub fn add_line(&mut self, line: &str, line_no: usize) {
-        let tokens = tokenize_json(line).unwrap_or_else(|| tokenize(line));
+        let (tokens, severity) = read(line);
         if tokens.is_empty() {
             return;
         }
-        self.add_tokens(&tokens, 1, line_no, &[line]);
+        self.add_tokens(&tokens, severity, 1, line_no, &[line]);
     }
 
     /// Like [`Drain::add_line`], and also count the line in its slot of time.
     fn add_timed_line(&mut self, line: &str, line_no: usize, times: Times) {
-        let tokens = tokenize_json(line).unwrap_or_else(|| tokenize(line));
+        let (tokens, severity) = read(line);
         if tokens.is_empty() {
             return;
         }
@@ -134,52 +161,81 @@ impl Drain {
         } else {
             &[]
         };
-        self.add_tokens(&tokens, 1, line_no, examples)
+        let idx = self.add_tokens(&tokens, severity, 1, line_no, examples);
+        self.clusters[idx]
+            .tally
             .get_or_insert_with(|| Tally::new(moment, times.slots.len()))
             .add(moment, slot);
     }
 
     /// Merge a template produced by another `Drain` (used by [`parse_parallel`]).
     pub fn add_cluster(&mut self, c: Cluster) {
+        self.join(c);
+    }
+
+    /// Returns the index of the cluster that `c` joined.
+    fn join(&mut self, c: Cluster) -> usize {
         let examples: Vec<&str> = c.examples.iter().map(String::as_str).collect();
-        let tally = self.add_tokens(&c.template, c.count, c.first_line, &examples);
-        match (tally, c.tally) {
+        let severity = Severity {
+            flagged: c.flagged,
+            warning: c.warning,
+        };
+        let idx = self.add_tokens(&c.template, severity, c.count, c.first_line, &examples);
+        let tally = &mut self.clusters[idx].tally;
+        match (&mut *tally, c.tally) {
             (Some(tally), Some(more)) => tally.merge(&more),
-            (tally, more) => *tally = tally.take().or(more),
+            (None, more) => *tally = more,
+            (Some(_), None) => {}
         }
+        idx
     }
 
     /// Finish and return clusters, most frequent first.
     pub fn into_clusters(mut self) -> Vec<Cluster> {
+        self.clusters.retain(|c| c.count > 0); // see `merge_variants`
         self.clusters
             .sort_by(|a, b| b.count.cmp(&a.count).then(a.first_line.cmp(&b.first_line)));
         self.clusters
     }
 
-    /// Returns the tally of the cluster that the tokens joined, for the caller to update.
+    /// Returns the index of the cluster that the tokens joined, so the caller can update its tally.
     fn add_tokens<T: AsRef<str>>(
         &mut self,
         tokens: &[T],
+        severity: Severity,
         count: u64,
         first_line: usize,
         examples: &[&str],
-    ) -> &mut Option<Tally> {
+    ) -> usize {
         let skip = self.header.skip(tokens);
-        let key = group_key(tokens, &self.header, skip, self.config.prefix_depth);
+        let key = group_key(
+            tokens,
+            severity,
+            &self.header,
+            skip,
+            self.config.prefix_depth,
+        );
+        let bucket = self.groups.entry(key).or_default();
+        let is_wildcard = |t: &T| -> bool { t.as_ref() == WILDCARD };
+        let keep_apart = !bucket.merged && tokens.len() - skip <= SHORT_MESSAGE;
+        // Another `Drain` may have found too many variants of this message.
+        if keep_apart && tokens[skip..].iter().any(is_wildcard) {
+            self.merge_variants(key);
+            return self.add_tokens(tokens, severity, count, first_line, examples);
+        }
         let Drain {
-            config,
-            header: _,
-            groups,
-            clusters,
+            config, clusters, ..
         } = self;
-        let bucket = groups.entry(key).or_default();
 
         // Find the most similar template in this bucket.
         let mut best: Option<(usize, f64)> = None;
-        for &idx in bucket.iter() {
+        for &idx in &bucket.clusters {
             let template = &clusters[idx].template;
             if template.len() != tokens.len() {
                 continue; // hash collision between buckets
+            }
+            if keep_apart && !same_words(&template[skip..], &tokens[skip..]) {
+                continue;
             }
             let sim = similarity(&template[skip..], &tokens[skip..]);
             if sim >= config.similarity && best.is_none_or(|(_, b)| sim > b) {
@@ -187,11 +243,14 @@ impl Drain {
             }
         }
 
-        let idx = match best {
+        match best {
             Some((idx, _)) => {
                 let c = &mut clusters[idx];
-                for (slot, tok) in c.template.iter_mut().zip(tokens) {
+                for (i, (slot, tok)) in c.template.iter_mut().zip(tokens).enumerate() {
                     let tok: &str = tok.as_ref();
+                    if keep_apart && i >= skip {
+                        break; // only the kind of value differs, so the first one will do
+                    }
                     if slot.as_str() != WILDCARD && slot.as_str() != tok {
                         *slot = WILDCARD.to_string();
                     }
@@ -207,7 +266,8 @@ impl Drain {
                 idx
             }
             None => {
-                bucket.push(clusters.len());
+                bucket.clusters.push(clusters.len());
+                let too_many = keep_apart && bucket.clusters.len() > MAX_VARIANTS;
                 clusters.push(Cluster {
                     template: tokens
                         .iter()
@@ -218,6 +278,8 @@ impl Drain {
                         .collect(),
                     count,
                     first_line,
+                    flagged: severity.flagged,
+                    warning: severity.warning,
                     examples: examples
                         .iter()
                         .take(config.max_examples)
@@ -225,18 +287,71 @@ impl Drain {
                         .collect(),
                     tally: None,
                 });
-                clusters.len() - 1
+                if too_many {
+                    return self.merge_variants(key);
+                }
+                self.clusters.len() - 1
             }
-        };
-        &mut clusters[idx].tally
+        }
+    }
+
+    /// Turn a bucket of short messages into a normal one, as if it had always been.
+    /// Returns the index of the cluster that its newest one joined.
+    fn merge_variants(&mut self, key: u64) -> usize {
+        let bucket = self.groups.entry(key).or_default();
+        bucket.merged = true;
+        let mut newest = 0;
+        for idx in std::mem::take(&mut bucket.clusters) {
+            let old = &mut self.clusters[idx];
+            let c = Cluster {
+                template: std::mem::take(&mut old.template),
+                examples: std::mem::take(&mut old.examples),
+                tally: old.tally.take(),
+                ..*old
+            };
+            old.count = 0; // left out by `into_clusters`
+            newest = self.join(c);
+        }
+        newest
     }
 }
 
-fn group_key<T: AsRef<str>>(tokens: &[T], header: &Header, skip: usize, depth: usize) -> u64 {
+/// The masked tokens of a line, plain text or JSON, and how bad it is.
+fn read(line: &str) -> (Vec<Cow<'_, str>>, Severity) {
+    match tokenize_json(line) {
+        // Field names can contain such words too, so only look at what is kept.
+        Some(tokens) => {
+            let severity = Severity::of(&tokens.join(" "));
+            (tokens, severity)
+        }
+        None => (tokenize(line), Severity::of(line)),
+    }
+}
+
+fn group_key<T: AsRef<str>>(
+    tokens: &[T],
+    severity: Severity,
+    header: &Header,
+    skip: usize,
+    depth: usize,
+) -> u64 {
     let mut h = Fnv::new();
+    h.write(&[u8::from(severity.flagged), u8::from(severity.warning)]);
+    for level in header.levels(tokens, skip) {
+        h.write(level.as_bytes());
+        h.write(&[0xff]);
+    }
     h.write(&(tokens.len() as u64).to_le_bytes());
     h.write(&header.path(tokens, skip, depth).to_le_bytes());
     h.finish()
+}
+
+/// Do the lines differ only in values, such as `key=<HEX>` and `key=<NUM>`?
+fn same_words<T: AsRef<str>>(template: &[String], tokens: &[T]) -> bool {
+    template.iter().zip(tokens).all(|(t, tok)| {
+        let tok: &str = tok.as_ref();
+        t == tok || (t.contains('<') && tok.contains('<'))
+    })
 }
 
 /// Fraction of positions where the template matches the tokens.
@@ -525,7 +640,7 @@ mod tests {
             ..Config::default()
         };
         for clusters in [parse(&text, &config), parse_parallel(&text, &config)] {
-            let header = "Dec <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]:";
+            let header = "<MONTH> <NUM> <NUM>:<NUM>:<NUM> LabSZ sshd[<NUM>]:";
             assert_eq!(
                 templates(&clusters),
                 [
@@ -560,6 +675,96 @@ mod tests {
                 "<NUM>:<NUM>:<NUM> INFO user <*> left",
                 "<NUM>:<NUM>:<NUM> INFO user <*> logged <*>",
                 "<NUM>:<NUM>:<NUM> INFO user <*> was locked by admin",
+            ]
+        );
+    }
+
+    /// Templates and counts, after checking that both parsers agree.
+    fn both(text: &str) -> Vec<(String, u64)> {
+        let config = Config {
+            chunk_lines: 50,
+            ..Config::default()
+        };
+        let sorted = |clusters: Vec<Cluster>| {
+            let mut t: Vec<_> = clusters
+                .iter()
+                .map(|c| (c.template_string(), c.count))
+                .collect();
+            t.sort();
+            t
+        };
+        let seq = sorted(parse(text, &config));
+        assert_eq!(seq, sorted(parse_parallel(text, &config)));
+        seq
+    }
+
+    #[test]
+    fn hosts_and_threads_do_not_split_patterns() {
+        let mut syslog = String::new();
+        let mut threads = String::new();
+        for i in 0..400 {
+            let host = ["alpha", "beta", "gamma"][i / 3 % 3];
+            let thread = ["main", "IPC Server handler 4 on 80", "Event Handler"][i / 3 % 3];
+            let (level, msg) = [
+                ("INFO", "job finished"),
+                ("WARN", "slow query on replica"),
+                ("INFO", "cache is warm again now"),
+            ][i % 3];
+            syslog += &format!("Dec {} 09:15:02 {host} app[{i}]: {msg}\n", i % 28 + 1);
+            threads += &format!("09:15:02 {level} [{thread}] {msg}\n");
+        }
+        assert_eq!(both(&syslog).len(), 3);
+        assert_eq!(both(&threads).len(), 3);
+    }
+
+    #[test]
+    fn services_that_start_and_stop_are_not_hosts() {
+        let mut text = String::new();
+        for i in 0..300 {
+            let service = ["nginx", "the login service", "all kernel modules now"][i % 3];
+            let action = ["Starting", "Stopping"][i / 3 % 2];
+            text += &format!("Dec 10 09:15:02 web systemd[1]: {action} {service}\n");
+        }
+        assert_eq!(both(&text).len(), 6);
+    }
+
+    #[test]
+    fn lines_of_different_severity_do_not_share_a_pattern() {
+        let mut text = String::new();
+        for i in 0..90 {
+            let state = ["normal", "warning", "critical"][i % 3];
+            text += &format!("{i} node-{i} sensor reports that the fan speed is {state}\n");
+        }
+        let patterns = both(&text);
+        assert_eq!(patterns.len(), 3);
+        assert!(patterns.iter().all(|(_, count)| *count == 30));
+    }
+
+    #[test]
+    fn an_error_word_in_a_wildcard_still_flags_the_pattern() {
+        let text = "INFO auth for alice has failed\nINFO auth for alice has timeout\n";
+        let clusters = parse(text, &Config::default());
+        assert_eq!(templates(&clusters), ["INFO auth for alice has <*>"]);
+        assert!(clusters[0].flagged);
+    }
+
+    #[test]
+    fn short_messages_keep_a_few_variants_apart_but_not_many() {
+        let mut text = String::new();
+        for i in 0..200 {
+            text += &format!("port {i} is {}\n", ["up", "down"][i % 2]);
+            let name: String = format!("{i:03}")
+                .bytes()
+                .map(|b| char::from(b - b'0' + b'a'))
+                .collect();
+            text += &format!("hello there {name}\n");
+        }
+        assert_eq!(
+            both(&text),
+            [
+                ("hello there <*>".to_string(), 200),
+                ("port <NUM> is down".to_string(), 100),
+                ("port <NUM> is up".to_string(), 100),
             ]
         );
     }

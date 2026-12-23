@@ -3,7 +3,7 @@
 <div class="intro">
 <h1>Read a million log lines in about 310 tokens</h1>
 <div class="stack">
-<p>logscan analyzes large log files. It groups every line into a pattern, counts them, and keeps the rare errors in view. Run it in your terminal, or let an AI agent call it over MCP.</p>
+<p>logscan analyzes large log files. It groups every line into a pattern, counts them, and lists rare errors first. Run it in your terminal, or let an AI agent call it over MCP.</p>
 <pre class="copy">cargo install logscan-cli</pre>
 <p>No Rust? <a href="{{root}}setup/{{index}}#download-it">Download it for Windows, macOS or Linux</a></p>
 </div>
@@ -13,7 +13,7 @@
 <figure class="log">
 <div><b>694,832</b><span style="--h:96px"><code>INFO http GET /api/users/&lt;NUM&gt; &lt;NUM&gt; &lt;NUM&gt;</code></span></div>
 <div><b>99,799</b><span style="--h:36px"><code>INFO http POST /api/orders &lt;NUM&gt; &lt;NUM&gt; user_id=&lt;NUM&gt;</code></span></div>
-<div><b>79,152</b><span style="--h:32px"><code>DEBUG cache hit &lt;*&gt;</code></span></div>
+<div><b>79,152</b><span style="--h:32px"><code>DEBUG cache hit key=session:&lt;HEX&gt;</code></span></div>
 <div><b>49,659</b><span style="--h:26px"><code>INFO worker job &lt;NUM&gt; completed in &lt;NUM&gt;</code></span></div>
 <div><b>39,913</b><span style="--h:23px"><code>WARN http GET /api/search &lt;NUM&gt; rate limited ip=&lt;IP&gt;</code></span></div>
 <div><b>29,982</b><span style="--h:20px"><code>INFO db pool stats active=&lt;NUM&gt; idle=&lt;NUM&gt;</code></span></div>
@@ -28,12 +28,12 @@
 <div class="cols">
 <h2>Find the errors you didn’t know to grep for</h2>
 <div class="stack">
-<p><code>grep</code> needs you to know the word. logscan reads the whole file and lists what is in it, so a line that appears once in a million still shows up, with its line number and an example.</p>
-<p>Set <code>--max-tokens</code> to choose how long the summary may be. Half the budget goes to the most frequent patterns and the rest to rare ones, errors first.</p>
+<p><code>grep</code> needs you to know the word. logscan reads the whole file and lists what is in it, so an error that appears once in a million lines can still stand out, with its line number. If there are more patterns than fit, it says how many it left out.</p>
+<p>Set <code>--max-tokens</code> to choose how long the summary may be. Up to half the budget goes to the most frequent patterns and the rest to errors and rare lines, errors first.</p>
 </div>
 </div>
 <pre class="out" tabindex="0" aria-label="Example logscan output">$ logscan summarize app.log --max-tokens 600
-1,000,000 lines -&gt; 9 patterns (showing 9, ~310 tokens)
+1,000,000 lines -&gt; 9 patterns (showing 9, ~287 tokens)
 
 Most frequent:
   [0f488a6d]     694,832x  69.5%  &lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; INFO http GET /api/users/&lt;NUM&gt; &lt;NUM&gt; &lt;NUM&gt;
@@ -41,8 +41,7 @@ Most frequent:
   ...
 
 Rare (possible anomalies):
-  [6edb4516]           1x  first at line 333,334  <span class="hit">!!</span> &lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; ERROR auth failed to refresh token: ...
-      e.g. 2026-12-04T14:38:53.331Z ERROR auth failed to refresh token: connection refused (upstream=10.0.4.17:8443)
+  [6edb4516]           1x  first at line 333,334  <span class="hit">!!</span> 2026-12-04T14:38:53.331Z ERROR auth failed to refresh token: connection refused (upstream=10.0.4.17:8443)
   [fd02fdbe]           3x  first at line 609,836  <span class="hit">!!</span> &lt;ID&gt;:&lt;NUM&gt;:&lt;NUM&gt; FATAL worker panic: ...
       e.g. 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
 

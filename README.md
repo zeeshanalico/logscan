@@ -4,12 +4,12 @@
 
 A production log can have millions of lines. An AI coding agent can read only a few thousand
 tokens of it, so today it greps for "error", sees a slice, and guesses. `logscan` groups every
-line into a *pattern*, then prints a summary that fits a token budget and always keeps the rare
-lines where incidents hide.
+line into a *pattern*, then prints a summary that fits a token budget, puts rare lines that look
+like errors first, and tells you how many patterns it left out.
 
 ```text
 $ logscan summarize app.log
-1,000,000 lines -> 9 patterns (showing 9, ~310 tokens)
+1,000,000 lines -> 9 patterns (showing 9, ~287 tokens)
 
 Most frequent:
   [0f488a6d]     694,832x  69.5%  <ID>:<NUM>:<NUM> INFO http GET /api/users/<NUM> <NUM> <NUM>
@@ -116,12 +116,15 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
    count and leading tokens, then join the most similar template; differing positions become `<*>`.
    The header that most lines start with, such as `Dec 10 06:55:46 web sshd[24200]:`, is found
    automatically ([`header.rs`](logscan-core/src/header.rs)) and ignored when comparing lines, so
-   it can't make unrelated messages look alike.
+   it can't make unrelated messages look alike. Hosts and threads in it may vary. Lines with an
+   error-like word never share a pattern with lines without one.
 3. **Parallelism**: Drain is sequential by nature. `parse_parallel` runs an independent Drain on
    each 50k-line chunk with **rayon**, then merges the chunk templates (with their counts) through
    one final Drain. A test checks that the parallel and sequential results match.
-4. **Token budget** ([`summary.rs`](logscan-core/src/summary.rs)): half the budget goes to the
-   most frequent patterns, the rest to rare ones (error-like first) with an example line.
+4. **Token budget** ([`summary.rs`](logscan-core/src/summary.rs)): up to half the budget goes to
+   the most frequent patterns, the rest to patterns that look like errors and then to other rare
+   ones, with an example line. A line that looks like an error but is common can be left out, and so
+   can a rare line that doesn't look like one, if the log has more patterns than fit.
 
 ## What changed since a deploy
 

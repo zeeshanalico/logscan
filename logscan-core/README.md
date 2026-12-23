@@ -6,7 +6,7 @@ Log template mining and token-budgeted summaries: the library behind
 
 It masks the variable parts of each line (numbers, IPs, ids), groups the lines into patterns with
 the [Drain](https://jiemingzhu.github.io/pub/pjhe_icws2017.pdf) algorithm, in parallel, and renders
-a summary that fits a token budget while keeping rare, error-like lines.
+a summary that fits a token budget and puts rare, error-like lines first.
 
 ```rust
 use logscan_core::{parse_parallel, render_text, summarize, Config, SummaryOptions};

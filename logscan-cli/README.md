@@ -1,7 +1,7 @@
 # logscan-cli
 
 The `logscan` command. It groups every line of a huge log into a few patterns, then prints a summary
-that fits a token budget and keeps the rare lines where incidents hide.
+that fits a token budget, with rare lines that look like errors first.
 
 ```bash
 cargo install logscan-cli
@@ -16,7 +16,7 @@ logscan diff app.log --since 15:10         # what is new or more common since 15
 Part of the summary of that log:
 
 ```text
-1,000,000 lines -> 9 patterns (showing 9, ~310 tokens)
+1,000,000 lines -> 9 patterns (showing 9, ~287 tokens)
 
 Rare (possible anomalies):
   [fd02fdbe]           3x  first at line 609,836  !! <ID>:<NUM>:<NUM> FATAL worker panic: index out of range at src/handler.rs:<NUM>
