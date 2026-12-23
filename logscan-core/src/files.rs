@@ -67,16 +67,21 @@ pub struct Logs<'a> {
 pub(crate) struct LogFile<'a> {
     pub name: String,
     pub input: Box<dyn Input + 'a>,
+    /// Bytes in the file, before unpacking. 0 if not known.
+    pub size: u64,
     /// Set when gzip data turns out to be damaged. What comes after it can't be read.
     damaged: Arc<AtomicBool>,
 }
 
 impl<'a, T: Read + Seek + Send + 'a> From<T> for Logs<'a> {
-    fn from(input: T) -> Self {
+    fn from(mut input: T) -> Self {
+        let size = input.seek(SeekFrom::End(0)).unwrap_or(0);
+        let _ = input.rewind(); // every pass does this again
         Logs {
             files: vec![LogFile {
                 name: String::new(),
                 input: Box::new(input),
+                size,
                 damaged: Arc::default(),
             }],
             ..Logs::default()
@@ -263,14 +268,14 @@ impl<'a> LogFile<'a> {
     /// Also returns the start of the log, unpacked.
     fn open(name: String, mut input: impl Input + 'a) -> io::Result<(Self, Vec<u8>)> {
         let damaged = Arc::new(AtomicBool::new(false));
-        let mut start = head(&mut input)?;
+        let (mut start, size) = head(&mut input)?;
         let input: Box<dyn Input + 'a> = if start.starts_with(GZIP) {
             let mut gzip = Gzip {
                 decoder: Some(MultiGzDecoder::new(BufReader::new(input))),
                 at_damage: false,
                 damaged: damaged.clone(),
             };
-            start = head(&mut gzip)?;
+            (start, _) = head(&mut gzip)?;
             Box::new(gzip)
         } else {
             Box::new(input)
@@ -278,18 +283,20 @@ impl<'a> LogFile<'a> {
         let file = LogFile {
             name,
             input,
+            size,
             damaged,
         };
         Ok((file, start))
     }
 }
 
-/// Read the start of a log, and go back.
-fn head(input: &mut impl Input) -> io::Result<Vec<u8>> {
+/// Read the start of a log, and go back. Also returns its size, or 0 if it is not known.
+fn head(input: &mut impl Input) -> io::Result<(Vec<u8>, u64)> {
     let mut head = Vec::new();
     input.take(HEAD_BYTES).read_to_end(&mut head)?;
+    let size = input.seek(SeekFrom::End(0)).unwrap_or(0);
     input.rewind()?;
-    Ok(head)
+    Ok((head, size))
 }
 
 fn unsupported(head: &[u8]) -> Option<&'static str> {
@@ -333,7 +340,7 @@ impl Read for DiskFile {
 impl Seek for DiskFile {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         match &mut self.file {
-            Some(file) if self.keep_open => file.seek(to),
+            Some(file) if self.keep_open || to != SeekFrom::Start(0) => file.seek(to),
             _ => only_rewind(to).map(|()| {
                 self.file = None;
                 0

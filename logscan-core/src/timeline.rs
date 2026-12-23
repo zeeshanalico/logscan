@@ -354,8 +354,8 @@ impl Timeline {
                 let Some(finder) = &finders[file] else {
                     return (file, Vec::new());
                 };
-                let text = block.into_text();
-                let stamps = text.lines().filter_map(|line| finder.find(line)).collect();
+                let lines = block.text.lines();
+                let stamps = lines.filter_map(|line| finder.find(line)).collect();
                 (file, stamps)
             },
             |(file, stamps)| {

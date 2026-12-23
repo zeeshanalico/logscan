@@ -2,7 +2,8 @@
 //!
 //! logscan needs to go through a log more than once: grouping a line needs the header that the
 //! *whole* log shares, and dividing a log into parts of time needs its last timestamp. So the
-//! input must be seekable. [`Blocks::each`] is one pass over it.
+//! input must be seekable. [`Blocks::each`] is one pass over it. Small logs are kept in memory after
+//! the first pass, because reading and decoding them again takes longer than most of the work.
 //!
 //! A block is the unit of parallel work. Where blocks end depends only on the log, not on the
 //! number of cores, so the results don't depend on it either. They don't end inside a stack trace,
@@ -25,6 +26,8 @@ const MAX_BATCH_BYTES: usize = 128 << 20;
 const TAIL_LINES: usize = 2_000;
 const MAX_TAIL_BYTES: usize = 4 << 20;
 const READ_BYTES: usize = 1 << 20;
+/// Logs that together have up to this size are read only once.
+const MAX_KEPT_BYTES: u64 = 128 << 20;
 
 /// Consecutive lines of a log.
 pub(crate) struct Block {
@@ -34,13 +37,26 @@ pub(crate) struct Block {
     pub index: usize,
     /// 0-based position in the file of its first line.
     pub first_line: usize,
+    pub text: String,
+}
+
+/// A block that is not decoded yet.
+struct RawBlock {
+    file: usize,
+    index: usize,
+    first_line: usize,
     bytes: Vec<u8>,
     encoding: Encoding,
 }
 
-impl Block {
-    pub fn into_text(self) -> String {
-        self.encoding.decode(self.bytes)
+impl RawBlock {
+    fn decode(self) -> Block {
+        Block {
+            file: self.file,
+            index: self.index,
+            first_line: self.first_line,
+            text: self.encoding.decode(self.bytes),
+        }
     }
 }
 
@@ -52,6 +68,9 @@ pub(crate) struct Blocks<'a> {
     /// Size of every file, known after the first pass. Lines that are added to a log later must
     /// not appear in only some of the passes.
     lens: Option<Vec<u64>>,
+    max_kept_bytes: u64,
+    /// All blocks, if the logs are small and were read before.
+    kept: Option<Vec<Block>>,
 }
 
 impl<'a> Blocks<'a> {
@@ -61,6 +80,8 @@ impl<'a> Blocks<'a> {
             max_lines: max_lines.max(1),
             max_bytes: MAX_BLOCK_BYTES,
             lens: None,
+            max_kept_bytes: MAX_KEPT_BYTES,
+            kept: None,
         }
     }
 
@@ -77,15 +98,36 @@ impl<'a> Blocks<'a> {
     pub fn reorder(&mut self, order: &[usize]) {
         self.logs.files = in_order(mem::take(&mut self.logs.files), order);
         self.lens = self.lens.take().map(|lens| in_order(lens, order));
+        if let Some(kept) = &mut self.kept {
+            let mut positions = vec![0; order.len()];
+            for (new, &old) in order.iter().enumerate() {
+                positions[old] = new;
+            }
+            for block in kept.iter_mut() {
+                block.file = positions[block.file];
+            }
+            kept.sort_by_key(|block| (block.file, block.index));
+        }
     }
 
     /// Read all files once. `work` runs on many blocks at the same time, while the next ones
     /// are being read. `each` gets the results in the order of the files and their lines.
     pub fn each<T: Send>(
         &mut self,
-        work: impl Fn(Block) -> T + Sync,
+        work: impl Fn(&Block) -> T + Sync,
         mut each: impl FnMut(T),
     ) -> io::Result<()> {
+        if let Some(kept) = &self.kept {
+            for batch in kept.chunks(max_batch_blocks()) {
+                let results: Vec<T> = batch.par_iter().map(&work).collect();
+                results.into_iter().for_each(&mut each);
+            }
+            return Ok(());
+        }
+
+        // A log can be larger than its file, if that is gzip, or grow while it is read.
+        let min_size: u64 = self.logs.files.iter().map(|f| f.size).sum();
+        let mut kept = (min_size <= self.max_kept_bytes).then(Vec::new);
         let lens = self.lens.as_deref();
         let mut pass = Pass {
             logs: &mut self.logs,
@@ -93,21 +135,42 @@ impl<'a> Blocks<'a> {
             max_bytes: self.max_bytes,
             lens,
             read: Vec::new(),
+            total: 0,
             current: None,
         };
         let mut batch = pass.batch()?;
         while !batch.is_empty() {
+            if pass.total > self.max_kept_bytes {
+                kept = None;
+            }
+            let keep = kept.is_some();
+            let work = |raw: RawBlock| {
+                let block = raw.decode();
+                (work(&block), keep.then_some(block))
+            };
             let (next, results) = rayon::join(
                 || pass.batch(),
-                || batch.into_par_iter().map(&work).collect::<Vec<T>>(),
+                || batch.into_par_iter().map(work).collect::<Vec<_>>(),
             );
-            results.into_iter().for_each(&mut each);
+            for (result, block) in results {
+                each(result);
+                if let (Some(kept), Some(block)) = (&mut kept, block) {
+                    kept.push(block);
+                }
+            }
             batch = next?;
         }
         let read = pass.read;
         self.lens = Some(read);
+        self.kept = kept;
         Ok(())
     }
+}
+
+/// How many blocks to work on together. More than one for each thread, because some take longer
+/// than others.
+fn max_batch_blocks() -> usize {
+    rayon::current_num_threads() * 2
 }
 
 pub(crate) fn in_order<T>(items: Vec<T>, order: &[usize]) -> Vec<T> {
@@ -130,6 +193,8 @@ struct Pass<'p, 'a> {
     lens: Option<&'p [u64]>,
     /// Bytes read of each file that is finished.
     read: Vec<u64>,
+    /// Bytes in the blocks so far.
+    total: u64,
     current: Option<FilePass>,
 }
 
@@ -149,9 +214,8 @@ struct FilePass {
 
 impl Pass<'_, '_> {
     /// The next few blocks, or none after the last file.
-    fn batch(&mut self) -> io::Result<Vec<Block>> {
-        // More than one for each thread, because some take longer than others.
-        let max_blocks = rayon::current_num_threads() * 2;
+    fn batch(&mut self) -> io::Result<Vec<RawBlock>> {
+        let max_blocks = max_batch_blocks();
         let mut blocks = Vec::new();
         let mut bytes = 0;
         while blocks.len() < max_blocks && bytes < MAX_BATCH_BYTES {
@@ -162,6 +226,7 @@ impl Pass<'_, '_> {
             match self.block(file).map_err(|e| self.logs.error(file, e))? {
                 Some(block) => {
                     bytes += block.bytes.len();
+                    self.total += block.bytes.len() as u64;
                     blocks.push(block);
                 }
                 None => self.current = None,
@@ -171,7 +236,7 @@ impl Pass<'_, '_> {
     }
 
     /// The next block of this file. At its end, there is none, and the next file is up.
-    fn block(&mut self, file: usize) -> io::Result<Option<Block>> {
+    fn block(&mut self, file: usize) -> io::Result<Option<RawBlock>> {
         let input = &mut *self.logs.files[file].input;
         let max_len = self.lens.map(|lens| lens[file]);
         let current = match &mut self.current {
@@ -254,7 +319,7 @@ impl FilePass {
         file: usize,
         max_lines: usize,
         max_bytes: usize,
-    ) -> io::Result<Option<Block>> {
+    ) -> io::Result<Option<RawBlock>> {
         let (mut end, mut lines) = (0, 0);
         let mut ends = Vec::new();
         let mut searched = 0;
@@ -291,7 +356,7 @@ impl FilePass {
         let mut rest = Vec::with_capacity(end + 2 * READ_BYTES);
         rest.extend_from_slice(&self.buffer[end..]);
         self.buffer.truncate(end);
-        let block = Block {
+        let block = RawBlock {
             file,
             index: self.index,
             first_line: self.line,
@@ -315,7 +380,7 @@ mod tests {
     fn read(blocks: &mut Blocks) -> io::Result<Vec<(usize, String)>> {
         let mut out = Vec::new();
         blocks.each(
-            |b| (b.index, b.first_line, b.into_text()),
+            |b| (b.index, b.first_line, b.text.clone()),
             |(index, first_line, text)| {
                 assert_eq!(index, out.len());
                 out.push((first_line, text));
@@ -353,7 +418,19 @@ mod tests {
                 let mut blocks = Blocks::new(Cursor::new(&bytes), max_lines);
                 blocks.max_bytes = max_bytes;
                 let parts = read(&mut blocks).unwrap();
-                assert_eq!(read(&mut blocks).unwrap(), parts, "second pass");
+                assert!(blocks.kept.is_some());
+                assert_eq!(
+                    read(&mut blocks).unwrap(),
+                    parts,
+                    "second pass, from memory"
+                );
+
+                let mut blocks = Blocks::new(Cursor::new(&bytes), max_lines);
+                blocks.max_bytes = max_bytes;
+                blocks.max_kept_bytes = 0;
+                assert_eq!(read(&mut blocks).unwrap(), parts, "not kept");
+                assert!(blocks.kept.is_none() || parts.is_empty());
+                assert_eq!(read(&mut blocks).unwrap(), parts, "second pass, read again");
 
                 let joined: String = parts.iter().map(|(_, text)| text.as_str()).collect();
                 assert_eq!(joined, whole);
@@ -406,6 +483,7 @@ mod tests {
         let change = |f: fn(&mut Vec<u8>)| f(log.0.lock().unwrap().get_mut());
         change(|bytes| bytes.extend(b"a\nb\n"));
         let mut blocks = Blocks::new(log.clone(), 10);
+        blocks.max_kept_bytes = 0;
         let first = read(&mut blocks).unwrap();
         change(|bytes| bytes.extend(b"c\n"));
         assert_eq!(read(&mut blocks).unwrap(), first);
@@ -417,6 +495,11 @@ mod tests {
 
     #[test]
     fn files_have_their_own_blocks_and_encoding() {
+        check_files(0);
+        check_files(MAX_KEPT_BYTES);
+    }
+
+    fn check_files(max_kept_bytes: u64) {
         let mut logs = Logs::default();
         let files = ["a\nb\nlast", "", "é\n", "c\nd\ne\n"];
         for (i, text) in files.iter().enumerate() {
@@ -428,11 +511,12 @@ mod tests {
             logs.add_reader(i.to_string(), Cursor::new(bytes)).unwrap();
         }
         let mut blocks = Blocks::new(logs, 2);
+        blocks.max_kept_bytes = max_kept_bytes;
         let mut read = |expected: &[(usize, usize, usize, &str)]| {
             let mut out = Vec::new();
             blocks
                 .each(
-                    |b| (b.file, b.index, b.first_line, b.into_text()),
+                    |b| (b.file, b.index, b.first_line, b.text.clone()),
                     |block| out.push(block),
                 )
                 .unwrap();

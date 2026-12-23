@@ -57,9 +57,9 @@ impl Sample {
         let max_ranks: Vec<AtomicU64> = (0..files).map(|_| AtomicU64::new(u64::MAX)).collect();
         blocks.each(
             |block| {
-                let (file, first_line) = (block.file, block.first_line);
+                let file = block.file;
                 let mut part = Sample::new(max_lines, max_ranks[file].load(Ordering::Relaxed));
-                part.add_text(&block.into_text(), first_line);
+                part.add_text(&block.text, block.first_line);
                 (file, part)
             },
             |(file, part)| {
