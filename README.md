@@ -94,10 +94,10 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
 
 | Input | Sequential | Parallel | Speedup |
 |---|---|---|---|
-| 1M lines, 64.7 MiB (synthetic) | 696 ms (93 MiB/s) | 237 ms (273 MiB/s) | 2.9x |
+| 1M lines, 64.7 MiB (synthetic) | 784 ms (82 MiB/s) | 268 ms (242 MiB/s) | 2.9x |
 
-Median of 40 runs per mode, alternating between the two. Individual runs ranged from 532 to 937 ms
-sequential and from 190 to 270 ms parallel. Times cover parsing only, not reading the file or
+Median of 40 runs per mode, alternating between the two. Individual runs ranged from 601 to 1,200 ms
+sequential and from 219 to 353 ms parallel. Times cover parsing only, not reading the file or
 printing the summary.
 
 **Machine:** cloud VM with 4 vCPUs (Intel Xeon @ 2.10GHz) and 15 GiB RAM, Ubuntu 24.04, Rust 1.97.0.
