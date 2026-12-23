@@ -112,7 +112,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Wait for new lines in a log, and print each new kind of error once, when it first appears
+    /// Wait for new lines in a log, and print each new kind of error once, and known ones that surge
     Watch {
         /// Log file that is being written, or "-" for stdin
         file: PathBuf,

@@ -27,7 +27,7 @@ pub fn run(path: &Path, config: Config, all: bool, json: bool) -> Result<()> {
     let mut watcher = Watcher::new(config, all);
     let what = if all { "patterns" } else { "kinds of errors" };
     let mut next: Box<dyn FnMut() -> io::Result<Event>> = if path.as_os_str() == "-" {
-        eprintln!("Reading stdin. New {what} appear below. Press Ctrl+C to stop.");
+        eprintln!("Reading stdin. New {what}, and known ones that surge, appear below. Press Ctrl+C to stop.");
         follow_pipe(io::stdin())
     } else {
         let meta = fs::metadata(path)?;
@@ -39,7 +39,7 @@ pub fn run(path: &Path, config: Config, all: bool, json: bool) -> Result<()> {
             watcher.learn(&mut log.file, Instant::now())?;
             log.position = log.file.stream_position()?;
             eprintln!(
-                "Read {} lines. New {what} appear below. Press Ctrl+C to stop.",
+                "Read {} lines. New {what}, and known ones that surge, appear below. Press Ctrl+C to stop.",
                 watcher.lines()
             );
             Box::new(move || log.next())

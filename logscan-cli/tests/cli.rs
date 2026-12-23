@@ -425,3 +425,22 @@ fn watch_explains_what_it_can_not_read() {
         assert!(error.contains(message), "{error}");
     }
 }
+
+#[test]
+fn watch_reports_a_known_error_that_surges() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.log");
+    let log: String = (10..40)
+        .map(|i| format!("2026-12-04 08:{i}:00 INFO up\n2026-12-04 08:{i}:30 ERROR db lost\n"))
+        .collect();
+    fs::write(&path, log).unwrap();
+    let watch = Watch::start(logscan().args(["watch", "--json"]).arg(&path));
+    assert!(watch.next().starts_with("Read 60 lines."));
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let errors = "2026-12-04 08:40:00 ERROR db lost\n".repeat(25);
+    file.write_all(errors.as_bytes()).unwrap();
+    let new: serde_json::Value = serde_json::from_str(&watch.next()).unwrap();
+    assert_eq!(new["surge"]["last_minute"], 25);
+    assert_eq!(new["surge"]["per_minute_before"], 1.0);
+    assert_eq!(new["line"], 85);
+}

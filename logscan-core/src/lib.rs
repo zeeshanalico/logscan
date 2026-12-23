@@ -57,7 +57,7 @@ pub use summary::{
     summarize_with_times, LogTimes, Pattern, PatternTimes, Summary, SummaryOptions,
 };
 pub use timeline::{LogError, TimeError};
-pub use watch::{NewPattern, Watcher};
+pub use watch::{NewPattern, Surge, Watcher};
 
 /// Compiles and runs the README example as a doc test.
 #[cfg(doctest)]

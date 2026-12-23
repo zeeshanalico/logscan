@@ -1,4 +1,5 @@
-//! Watching a log while it is being written, to say when a new kind of error appears.
+//! Watching a log while it is being written, to say when a new kind of error appears, or a known
+//! one becomes much more frequent.
 //!
 //! [`Watcher`] adds the lines to a [`Drain`] as they come. An entry that starts a new cluster is a
 //! new kind of entry. Two things make that harder than it sounds:
@@ -8,9 +9,14 @@
 //! - **The header is not known yet if the log has just started.** Without it, different errors can
 //!   look alike, and the second one would be missed. So the first lines are kept, and grouped again
 //!   whenever there are twice as many. An error that was missed is then reported late.
+//!
+//! [`Rate`] counts how often each kind was added in the last minute. Its average before that is over
+//! the minutes in which anything was written, so that nights without traffic don't make every
+//! morning look like a surge. What a file already has is part of it if the file has times. New
+//! lines count when they arrive.
 
-use std::collections::VecDeque;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::mem;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,7 +24,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::blocks::Blocks;
-use crate::decode::Encoding;
+use crate::decode::{decode, Encoding};
 use crate::drain::{learn, Cluster, Config, Drain};
 use crate::files::{unsupported, GZIP};
 use crate::header::Header;
@@ -48,7 +54,21 @@ const MAX_KEPT_BYTES: usize = 16 << 20;
 const SMALL_LOG: u64 = 1 << 20;
 const TAIL_BYTES: u64 = 64 << 10;
 
-/// A kind of entry that the log didn't have before.
+/// A kind is more frequent if it has at least this many entries in the last minute,
+const MIN_SURGE: u64 = 10;
+/// and at least this many times as many as in an average minute before,
+const MIN_RATIO: f64 = 5.0;
+/// of which there must be this many.
+const MIN_MINUTES: u64 = 5;
+/// Report it again only after its rate was normal for this long.
+const CALM: Duration = Duration::from_secs(600);
+/// What comes this soon through a pipe may be old lines, as from `docker logs -f`.
+const BACKLOG: Duration = Duration::from_secs(10);
+/// The last minute is counted in this many parts.
+const PARTS: usize = 6;
+const PART: Duration = Duration::from_secs(10);
+
+/// A kind of entry that the log didn't have before, or that is much more frequent now.
 #[derive(Debug, Clone, Serialize)]
 pub struct NewPattern {
     /// 1-based line number.
@@ -60,8 +80,21 @@ pub struct NewPattern {
     /// For a stack trace, the line of code that caused the error.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    /// Set if this kind is not new, but became much more frequent. `line` and `example` are then its
+    /// latest entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surge: Option<Surge>,
     #[serde(skip)]
     text: (String, Option<String>),
+}
+
+/// How much more frequent a known kind of entry became.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Surge {
+    /// Entries in the last minute.
+    pub last_minute: u64,
+    /// Entries in an average minute before, not counting minutes in which the log had no lines.
+    pub per_minute_before: f64,
 }
 
 impl NewPattern {
@@ -73,7 +106,19 @@ impl NewPattern {
             template: truncate(&c.template_string(), max_chars(c)),
             example: short_example(c, example),
             location: c.location().map(str::to_string),
+            surge: None,
             text: rare_text(c),
+        }
+    }
+
+    fn surge(c: &Cluster, latest: &Entry, surge: Surge) -> Self {
+        let example = short_example(c, &latest.lines.join("\n"));
+        NewPattern {
+            line: latest.number,
+            surge: Some(surge),
+            text: (example.clone(), None),
+            example,
+            ..NewPattern::new(c)
         }
     }
 
@@ -82,7 +127,16 @@ impl NewPattern {
         let (title, example) = &self.text;
         let mark = if self.flagged { "!! " } else { "" };
         let line = group_digits(self.line as u64);
-        let mut out = format!("line {line}  {mark}{title}\n");
+        let surge = self.surge.map_or(String::new(), |s| {
+            let before = match s.per_minute_before {
+                n if n < 0.1 => "less than 0.1".to_string(),
+                n if n < 9.95 => format!("{n:.1}"),
+                n => group_digits(n.round() as u64),
+            };
+            let now = group_digits(s.last_minute);
+            format!("{now}x in the last minute, before {before} per minute  ")
+        });
+        let mut out = format!("line {line}  {surge}{mark}{title}\n");
         write_location(&mut out, self.location.as_deref());
         if let Some(example) = example {
             out.push_str(&format!("      e.g. {example}\n"));
@@ -91,7 +145,7 @@ impl NewPattern {
     }
 }
 
-/// Finds new kinds of errors in a log that is being written.
+/// Finds new kinds of errors in a log that is being written, and known ones that surge.
 ///
 /// It doesn't read a clock. Every call gets the current time, which must never go back.
 ///
@@ -119,6 +173,17 @@ pub struct Watcher {
     drain: Drain,
     /// All entries so far, until the header is certain.
     kept: Option<Kept>,
+    /// How often the clusters of `drain` were added lately, by their position.
+    rates: HashMap<usize, Rate>,
+    /// When the first line was added.
+    start: Option<Instant>,
+    /// Minutes with lines in what the log had before, or 0 if that is not known.
+    old_minutes: u64,
+    /// Minutes with lines since then, and the latest of them, counted from `start`.
+    minutes: u64,
+    last_minute: Option<u64>,
+    /// The log is a pipe, which may start with old lines.
+    is_pipe: bool,
 }
 
 struct Line {
@@ -141,6 +206,62 @@ struct Entry {
     number: usize,
     /// It was there before, or was reported. Nothing like it is new.
     known: bool,
+    added: Added,
+    /// A surge was reported for its kind until then.
+    surge: Option<Instant>,
+}
+
+/// When an entry was added to the log.
+#[derive(Clone, Copy)]
+enum Added {
+    /// Before, in one of `Watcher::old_minutes`.
+    Before,
+    /// Before, but nobody knows when.
+    Unknown,
+    At {
+        at: Instant,
+        /// The [`PART`] since the start.
+        part: u64,
+        /// `Watcher::minutes` at that time.
+        minute: u64,
+    },
+}
+
+/// How often a kind of entry was added lately.
+#[derive(Default)]
+struct Rate {
+    /// Entries in the last few parts of a minute. A part is at its number modulo `PARTS`.
+    counts: [u64; PARTS],
+    last_part: u64,
+    /// Entries that were added at an unknown time.
+    ignored: u64,
+    /// `Watcher::minutes` when it first appeared, unless that was before.
+    first_minute: u64,
+    /// When it was last more frequent than normal, if that was reported.
+    surge: Option<Instant>,
+}
+
+impl Rate {
+    fn add(&mut self, part: u64) {
+        self.forget(part);
+        // After the header is found, entries are added again, and not in order of time.
+        if self.last_part < part + PARTS as u64 {
+            self.counts[part as usize % PARTS] += 1;
+        }
+    }
+
+    /// Leave out what is older than a minute in this part.
+    fn forget(&mut self, part: u64) {
+        let gone = part.saturating_sub(self.last_part).min(PARTS as u64);
+        for i in 0..gone {
+            self.counts[(part - i) as usize % PARTS] = 0;
+        }
+        self.last_part = self.last_part.max(part);
+    }
+
+    fn last_minute(&self) -> u64 {
+        self.counts.iter().sum()
+    }
 }
 
 impl Watcher {
@@ -164,6 +285,12 @@ impl Watcher {
                 bytes: 0,
                 next_look: FIRST_LOOK,
             }),
+            rates: HashMap::new(),
+            start: None,
+            old_minutes: 0,
+            minutes: 0,
+            last_minute: None,
+            is_pipe: true,
         }
     }
 
@@ -186,13 +313,16 @@ impl Watcher {
             ));
         }
 
+        self.is_pipe = false;
         let mut start = 0;
         if len > SMALL_LOG {
             let (encoding, bom) = Encoding::detect(&head);
             start = last_lines(&mut file, len, encoding, bom as u64)?;
             if start > 0 {
                 let mut blocks = Blocks::start_of(&mut file, start, self.config.chunk_lines);
-                (self.drain, self.line) = learn(&mut blocks, &self.config)?;
+                let learned = learn(&mut blocks, &self.config)?;
+                self.old_minutes = learned.minutes as u64;
+                (self.drain, self.line) = (learned.drain, learned.lines);
                 self.kept = None;
                 self.input.encoding = Some(encoding);
             }
@@ -200,6 +330,20 @@ impl Watcher {
         file.seek(SeekFrom::Start(start))?;
         let mut rest = Vec::new();
         file.take(len - start).read_to_end(&mut rest)?;
+        if !rest.is_empty() {
+            // The lines are also added below, but the times are only read here.
+            let text = match self.input.encoding {
+                Some(encoding) => encoding.decode(rest.clone()),
+                None => decode(rest.clone()),
+            };
+            let mut blocks = Blocks::new(Cursor::new(text), self.config.chunk_lines);
+            self.old_minutes += learn(&mut blocks, &self.config)?.minutes as u64;
+        }
+        if self.old_minutes == 0 {
+            for (i, c) in self.drain.clusters().iter().enumerate() {
+                self.rates.entry(i).or_default().ignored = c.count;
+            }
+        }
         let lines = self.input.add(&rest, now);
         self.wait(lines, now, true);
         self.is_old = true;
@@ -277,64 +421,167 @@ impl Watcher {
     /// Read the first `n` lines that are waiting.
     fn read(&mut self, n: usize) -> Vec<NewPattern> {
         let lines: Vec<Line> = self.waiting.drain(..n).collect();
-        let entries = entries(lines);
+        let mut new: Vec<Entry> = Vec::new();
+        for (mut entry, line_at) in entries(lines) {
+            entry.added = self.when(line_at);
+            new.push(entry);
+        }
         let mut found = Vec::new();
         let Some(mut kept) = self.kept.take() else {
-            for mut entry in entries {
-                found.extend(self.check(&mut entry));
-            }
+            let added = self.add_all(&mut new, &mut found);
+            self.find_surges(&mut new, &added, &mut found);
             return found;
         };
 
         let start = kept.entries.len();
-        for entry in entries {
+        for entry in new {
             kept.bytes += entry.lines.iter().map(String::len).sum::<usize>();
             kept.entries.push(entry);
         }
         let is_last_look = kept.entries.len() >= LAST_LOOK || kept.bytes >= MAX_KEPT_BYTES;
-        if kept.entries.len() < kept.next_look && !is_last_look {
-            for entry in &mut kept.entries[start..] {
-                found.extend(self.check(entry));
-            }
-            self.kept = Some(kept);
-            return found;
-        }
-
-        let lines = kept.entries.iter().flat_map(|e| &e.lines);
-        let text: String = lines.flat_map(|line| [line, "\n"]).collect();
-        let header = Header::detect(&Sample::of(&text), self.config.prefix_depth);
-        self.drain = Drain::with_header(self.config.clone(), Arc::new(header));
-        for known in [true, false] {
-            for entry in kept.entries.iter_mut().filter(|e| e.known == known) {
-                found.extend(self.check(entry));
-            }
-        }
-        if !is_last_look {
+        let added = if kept.entries.len() < kept.next_look && !is_last_look {
+            self.add_all(&mut kept.entries[start..], &mut found)
+        } else {
             kept.next_look = kept.entries.len() * 2;
+            let lines = kept.entries.iter().flat_map(|e| &e.lines);
+            let text: String = lines.flat_map(|line| [line, "\n"]).collect();
+            let header = Header::detect(&Sample::of(&text), self.config.prefix_depth);
+            self.drain = Drain::with_header(self.config.clone(), Arc::new(header));
+            self.rates.clear();
+            let mut added = vec![None; kept.entries.len()];
+            for known in [true, false] {
+                for (i, entry) in kept.entries.iter_mut().enumerate() {
+                    if entry.known == known && added[i].is_none() {
+                        added[i] = self.add_entry(entry, &mut found);
+                    }
+                }
+            }
+            found.sort_by_key(|p| p.line);
+            added.split_off(start)
+        };
+        self.find_surges(&mut kept.entries[start..], &added, &mut found);
+        if !is_last_look {
             self.kept = Some(kept);
         }
-        found.sort_by_key(|p| p.line);
         found
     }
 
-    /// Add an entry, and report it if there was none like it.
-    fn check(&mut self, entry: &mut Entry) -> Option<NewPattern> {
-        let lines: Vec<&str> = entry.lines.iter().map(String::as_str).collect();
-        let cluster = self.drain.add_and_check(&lines, entry.number)?;
-        let wanted = self.all
-            || cluster.flagged
-            || cluster.warning
-            || looks_like_trouble(&cluster.template_string());
-        if entry.known || !wanted {
-            return None;
+    /// When the entry with this first line was added.
+    fn when(&mut self, line: Option<Instant>) -> Added {
+        let Some(at) = line else {
+            return if self.old_minutes > 0 {
+                Added::Before
+            } else {
+                Added::Unknown
+            };
+        };
+        let since = at - *self.start.get_or_insert(at);
+        if self.is_pipe && since < BACKLOG {
+            return Added::Unknown;
         }
-        entry.known = true;
-        Some(NewPattern::new(cluster))
+        let minute = since.as_secs() / 60;
+        if self.last_minute != Some(minute) {
+            self.last_minute = Some(minute);
+            self.minutes += 1;
+        }
+        Added::At {
+            at,
+            part: since.as_secs() / PART.as_secs(),
+            minute: self.minutes,
+        }
+    }
+
+    /// Returns the position of the cluster of each entry.
+    fn add_all(&mut self, new: &mut [Entry], found: &mut Vec<NewPattern>) -> Vec<Option<usize>> {
+        new.iter_mut().map(|e| self.add_entry(e, found)).collect()
+    }
+
+    /// Add an entry, and report it if there was none like it.
+    fn add_entry(&mut self, entry: &mut Entry, found: &mut Vec<NewPattern>) -> Option<usize> {
+        let lines: Vec<&str> = entry.lines.iter().map(String::as_str).collect();
+        let i = self.drain.add_entry(&lines, entry.number)?;
+        let cluster = &self.drain.clusters()[i];
+        let is_new = cluster.count == 1;
+        let rate = self.rates.entry(i).or_default();
+        match entry.added {
+            Added::Before => {}
+            Added::Unknown => rate.ignored += 1,
+            Added::At { part, minute, .. } => {
+                rate.add(part);
+                if is_new {
+                    rate.first_minute = minute;
+                }
+            }
+        }
+        rate.surge = rate.surge.max(entry.surge);
+        if is_new && !entry.known && self.is_wanted(cluster) {
+            entry.known = true;
+            found.push(NewPattern::new(cluster));
+        }
+        Some(i)
+    }
+
+    fn is_wanted(&self, c: &Cluster) -> bool {
+        self.all || c.flagged || c.warning || looks_like_trouble(&c.template_string())
+    }
+
+    /// Report the kinds of these entries that are much more frequent than before. `added` has the
+    /// positions of their clusters.
+    fn find_surges(
+        &mut self,
+        entries: &mut [Entry],
+        added: &[Option<usize>],
+        found: &mut Vec<NewPattern>,
+    ) {
+        let mut seen = HashSet::new();
+        let mut surges = Vec::new();
+        for (entry, i) in entries.iter_mut().zip(added).rev() {
+            let (Some(i), Added::At { at, part, minute }) = (*i, entry.added) else {
+                continue;
+            };
+            if !seen.insert(i) {
+                continue;
+            }
+            let cluster = &self.drain.clusters()[i];
+            let Some(rate) = self.rates.get_mut(&i) else {
+                continue;
+            };
+            rate.forget(part);
+            let last_minute = rate.last_minute();
+            if last_minute < MIN_SURGE {
+                continue;
+            }
+            // If it appeared later than the first line, only the time since then says what is
+            // normal. The minute that has just begun is not part of it.
+            let minutes = match rate.first_minute {
+                0 => self.old_minutes + minute - 1,
+                first => minute - first,
+            };
+            let before = cluster.count.saturating_sub(last_minute + rate.ignored);
+            let per_minute_before = before as f64 / minutes.max(1) as f64;
+            if minutes < MIN_MINUTES || (last_minute as f64) < MIN_RATIO * per_minute_before {
+                continue;
+            }
+            let is_reported = rate.surge.is_some_and(|last| at - last < CALM);
+            rate.surge = Some(at);
+            entry.surge = Some(at);
+            let surge = Surge {
+                last_minute,
+                per_minute_before,
+            };
+            if !is_reported && self.is_wanted(cluster) {
+                surges.push(NewPattern::surge(cluster, entry, surge));
+            }
+        }
+        surges.reverse();
+        found.extend(surges);
     }
 }
 
 /// Put the lines of each stack trace together.
-fn entries(mut lines: Vec<Line>) -> Vec<Entry> {
+///
+/// Also returns when each of them came, unless it was there before.
+fn entries(mut lines: Vec<Line>) -> Vec<(Entry, Option<Instant>)> {
     let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
     let mut entry_of: Vec<usize> = (0..lines.len()).collect();
     for trace in trace::find(&texts) {
@@ -342,21 +589,24 @@ fn entries(mut lines: Vec<Line>) -> Vec<Entry> {
             entry_of[i] = trace.lines[0];
         }
     }
-    let mut entries: Vec<Entry> = Vec::new();
+    let mut entries: Vec<(Entry, Option<Instant>)> = Vec::new();
     let mut position = vec![0; lines.len()];
     for (i, line) in lines.iter_mut().enumerate() {
         let text = mem::take(&mut line.text);
         if entry_of[i] < i {
             // Lines of other containers may be between those of a trace.
-            entries[position[entry_of[i]]].lines.push(text);
+            entries[position[entry_of[i]]].0.lines.push(text);
             continue;
         }
         position[i] = entries.len();
-        entries.push(Entry {
+        let entry = Entry {
             lines: vec![text],
             number: line.number,
             known: line.known,
-        });
+            added: Added::Unknown,
+            surge: None,
+        };
+        entries.push((entry, (!line.known).then_some(line.at)));
     }
     entries
 }
@@ -457,7 +707,6 @@ impl Lines {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
 
     const CRASH: &str = "\
 Exception in thread \"main\" java.lang.IllegalStateException: no order 7
@@ -687,5 +936,113 @@ Exception in thread \"main\" java.lang.IllegalStateException: no order 7
         let log = Cursor::new(b"\x1f\x8b\x08\0\0".to_vec());
         let error = watcher.learn(log, Instant::now()).unwrap_err();
         assert!(error.to_string().contains("compressed with gzip"));
+    }
+
+    /// Adds a healthy line and `errors` known ones in each of some minutes. Returns the surges.
+    fn minutes(test: &mut Test, n: usize, errors: usize) -> Vec<Surge> {
+        let mut found = Vec::new();
+        for _ in 0..n * 6 {
+            test.add("INFO GET /users/3 200\nINFO job done\n");
+            test.now += Duration::from_secs(10);
+            found.extend(test.watcher.new_patterns(test.now));
+            test.add("ERROR db timeout after 30 ms\n".repeat(errors));
+        }
+        found.into_iter().filter_map(|p| p.surge).collect()
+    }
+
+    /// `n` minutes of a log with an error in each.
+    fn history(n: usize) -> String {
+        let line = |i: usize| {
+            let time = format!("2026-12-04 {:02}:{:02}", 8 + i / 60, i % 60);
+            format!("{time}:01 INFO job done\n{time}:07 ERROR db timeout after 9 ms\n")
+        };
+        (0..n).map(line).collect()
+    }
+
+    #[test]
+    fn a_known_error_that_surges_is_reported_once() {
+        // Large enough to be read in parallel, and small.
+        for n in [100, 900] {
+            let padding = "2026-12-04 08:00:00 INFO all is well here\n".repeat(if n > 100 {
+                40_000
+            } else {
+                0
+            });
+            let mut test = Test::after(padding + &history(n));
+            let error = "2026-12-04 23:30:00 ERROR db timeout after 8 ms\n";
+            test.add(error.repeat(9));
+            test.now += SETTLE;
+            assert!(test.watcher.new_patterns(test.now).is_empty());
+            test.add(error.repeat(20));
+            test.now += SETTLE;
+            let new = test.watcher.new_patterns(test.now);
+            assert_eq!(new.len(), 1, "{new:?}");
+            assert_eq!(new[0].surge.unwrap().last_minute, 29);
+            assert!(
+                (0.9..1.1).contains(&new[0].surge.unwrap().per_minute_before),
+                "{new:?}"
+            );
+            let text = new[0].render();
+            assert!(
+                text.contains(
+                    "  29x in the last minute, before 1.0 per minute  !! 2026-12-04 23:30:00 ERROR"
+                ),
+                "{text}"
+            );
+            assert!(test.new_after(error.repeat(50)).is_empty());
+        }
+    }
+
+    #[test]
+    fn without_times_only_what_was_watched_counts() {
+        for mut test in [
+            Test::new(false),
+            Test::after("ERROR db timeout after 9 ms\n".repeat(5_000)),
+        ] {
+            assert_eq!(minutes(&mut test, 10, 1), []);
+            let found = minutes(&mut test, 1, 20);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(
+                (4.0..=7.0).contains(&found[0].per_minute_before),
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_steady_error_does_not_surge() {
+        let mut test = Test::new(false);
+        assert_eq!(minutes(&mut test, 60, 5), []);
+        // Also not if it began later.
+        let mut test = Test::new(false);
+        assert_eq!(minutes(&mut test, 20, 0), []);
+        assert_eq!(minutes(&mut test, 40, 5), []);
+        // Or if nothing at all was written for some time.
+        test.now += Duration::from_secs(8 * 3600);
+        assert_eq!(minutes(&mut test, 20, 5), []);
+    }
+
+    /// The first lines are grouped again several times in between.
+    #[test]
+    fn a_surge_is_reported_again_only_after_a_calm_time() {
+        let mut test = Test::new(false);
+        assert_eq!(minutes(&mut test, 30, 1), []);
+        assert_eq!(minutes(&mut test, 3, 200).len(), 1);
+        assert_eq!(minutes(&mut test, 5, 1), []);
+        assert_eq!(minutes(&mut test, 1, 200), []);
+        assert_eq!(minutes(&mut test, 60, 1), []);
+        assert_eq!(minutes(&mut test, 1, 2_000).len(), 1);
+    }
+
+    #[test]
+    fn old_lines_at_the_start_of_a_pipe_are_no_surge() {
+        let mut test = Test::new(false);
+        assert_eq!(
+            test.new_after("ERROR db timeout after 9 ms\n".repeat(3_000))
+                .len(),
+            1
+        );
+        assert_eq!(minutes(&mut test, 10, 1), []);
+        assert_eq!(minutes(&mut test, 1, 20).len(), 1);
     }
 }
