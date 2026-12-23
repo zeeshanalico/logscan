@@ -203,7 +203,10 @@ fn evidence(body: &str) -> Option<Evidence> {
     let text = body.trim_start();
     let indented = text.len() < body.len();
     match text.as_bytes().first()? {
-        b'a' => Frame::read(text, indented).map(|_| Evidence::Frame),
+        // Node prints the fields of an error in braces that open after its last frame.
+        b'a' => {
+            Frame::read(text.trim_end().trim_end_matches(" {"), indented).map(|_| Evidence::Frame)
+        }
         b'F' if indented => python_frame(text).map(|_| Evidence::Python),
         b'T' => text.starts_with(TRACEBACK).then_some(Evidence::Python),
         b'+' => text
@@ -1296,6 +1299,16 @@ after 30 s
              }",
             "Error: cart failed Caused by: Error: connect ECONNREFUSED 10.0.0.1:5432",
             "open (C:\\app\\db.js:7:3)",
+        );
+        // The first frame is also the last one.
+        assert_trace(
+            "Error: connect ECONNREFUSED 10.0.0.1:5432\n\
+             \x20   at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16) {\n\
+             \x20 errno: -111,\n\
+             \x20 code: 'ECONNREFUSED'\n\
+             }",
+            "Error: connect ECONNREFUSED 10.0.0.1:5432",
+            "",
         );
     }
 
