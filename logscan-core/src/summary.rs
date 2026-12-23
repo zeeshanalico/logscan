@@ -495,13 +495,19 @@ struct Source {
 /// the second ones, and so on. A program that starts writes many lines only once, and in line order
 /// those would take the place of a single odd line later on.
 fn spread(mut order: Vec<usize>, patterns: &[Pattern]) -> Vec<usize> {
-    order.sort_by_key(|&i| patterns[i].first_line);
+    // Lines of different files are not near each other, whatever their numbers.
+    let file = |i: usize| patterns[i].files.as_ref().map(|f| f.first.as_str());
+    order.sort_by_key(|&i| (file(i), patterns[i].first_line));
     let mut place = 0;
-    // The first lines of a log are part of a burst too: a program is starting.
     let mut last = 0;
+    let mut last_file = None;
     let mut ranked: Vec<(usize, usize)> = Vec::with_capacity(order.len());
     for i in order {
         let line = patterns[i].first_line;
+        if file(i) != last_file {
+            // The first lines of a log are part of a burst too: a program is starting.
+            (last, last_file, place) = (0, file(i), 0);
+        }
         place = if line - last <= BURST_GAP {
             place + 1
         } else {
@@ -1382,6 +1388,32 @@ mod tests {
                 .unwrap();
         }
         logs
+    }
+
+    #[test]
+    fn a_burst_in_one_file_does_not_hide_a_line_in_another() {
+        let word = |i: usize| -> String {
+            let letters = [i / 26, i % 26].map(|n| char::from(b'a' + n as u8));
+            letters.iter().collect()
+        };
+        let mut burst = String::new();
+        let mut quiet = String::new();
+        for i in 0..200 {
+            let (a, b) = (word(i), word(i + 300));
+            burst.push_str(&format!("{a}{b} {b}{a} module {a} ready\n"));
+            quiet.push_str(&format!("request {i} served\n"));
+            if i == 100 {
+                quiet.push_str("nobody expects the purple giraffe\n");
+            }
+        }
+        let options = SummaryOptions {
+            max_tokens: 1000,
+            ..Default::default()
+        };
+        let logs = logs(&[("a.log", burst), ("b.log", quiet)]);
+        let summary = summarize_logs(logs, &Config::default(), &options).unwrap();
+        assert!(summary.omitted_patterns > 0);
+        assert!(summary.rare.iter().any(|p| p.template.contains("giraffe")));
     }
 
     #[test]

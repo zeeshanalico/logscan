@@ -64,7 +64,7 @@ pub(crate) fn split(line: &str) -> Option<Prefixed<'_>> {
 pub(crate) fn split_name(line: &str) -> Option<(&str, &str)> {
     if let Some((pod, body)) = line
         .strip_prefix("[pod/")
-        .and_then(|rest| rest.split_once("] "))
+        .and_then(|rest| split_after(rest, "]"))
     {
         return is_name(pod).then_some((pod, body));
     }
@@ -81,17 +81,34 @@ pub(crate) fn split_name(line: &str) -> Option<(&str, &str)> {
     is_name(name).then_some((name, body))
 }
 
+/// Split at the first `end` that a space follows. An empty line may have lost that space, because
+/// many tools remove spaces at the end of a line.
+fn split_after<'a>(line: &'a str, end: &str) -> Option<(&'a str, &'a str)> {
+    let mut ends = line.match_indices(end).map(|(i, _)| i);
+    ends.find_map(|i| {
+        let after = &line[i + end.len()..];
+        let body = if after.is_empty() {
+            after
+        } else {
+            after.strip_prefix(' ')?
+        };
+        Some((&line[..i], body))
+    })
+}
+
 /// What follows the time that Docker, Kubernetes or syslog put in front of a line, with its
 /// indentation.
 pub(crate) fn split_stamp(line: &str) -> Option<&str> {
-    let rest = stamp::strip(line)?.strip_prefix(' ')?;
-    for stream in ["stdout F ", "stderr F "] {
-        if let Some(body) = rest.strip_prefix(stream) {
-            return Some(body);
-        }
+    let rest = stamp::strip(line)?;
+    if rest.is_empty() {
+        return Some(rest);
+    }
+    let rest = rest.strip_prefix(' ')?;
+    if let Some(("stdout" | "stderr", body)) = split_after(rest, " F") {
+        return Some(body);
     }
     // `host app[71]: `
-    if let Some((tag, body)) = rest.split_once("]: ") {
+    if let Some((tag, body)) = split_after(rest, "]:") {
         let words = tag.split(' ').count();
         if words <= 2 && tag.contains('[') && !tag.starts_with('[') {
             return Some(body);

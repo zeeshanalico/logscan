@@ -108,7 +108,8 @@ pub fn compare<'a>(
     let period = |from, to, lines| Period {
         from: timeline.format(from),
         to: timeline.format(to),
-        seconds: (to.instant() - from.instant()) / SECOND,
+        // Rounded, or 14:00:00.123 to 14:05:00 would be 4m 59s.
+        seconds: (to.instant() - from.instant() + SECOND / 2) / SECOND,
         lines,
     };
     // A period can be shorter than the log's clock can tell, but not zero.
