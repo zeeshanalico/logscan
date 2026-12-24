@@ -77,6 +77,9 @@ const BEFORE_NAMES: &[&str] = &[
 /// common, not counting values. A lower similarity lowers it.
 const MIN_WORDS: f64 = 0.5;
 
+/// Try a message behind at most this many headers of another log.
+const MAX_HEADERS: usize = 50;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Minimum fraction of matching tokens for a line to join a template (0.0–1.0).
@@ -399,12 +402,54 @@ impl Drain {
     /// Add the lines of one entry: a log line, or a whole stack trace. Returns the position of its
     /// cluster in [`Drain::clusters`], which is new if it has only this entry.
     pub(crate) fn add_entry(&mut self, lines: &[&str], line_no: usize) -> Option<usize> {
-        let trace = trace::find(lines).into_iter().next();
-        let entry = match &trace {
-            Some(trace) => Entry::from_trace(trace, lines, line_no),
-            None => Entry::read(lines.first()?, line_no),
+        self.add(Entry::of(lines, line_no)?, &[&lines.join("\n")])
+    }
+
+    /// Would these lines of one entry, from the log of `other`, join a cluster of this log?
+    pub(crate) fn knows(&self, lines: &[&str], other: &Drain) -> bool {
+        let Some(mut entry) = Entry::of(lines, 1) else {
+            return true; // blank
         };
-        self.add(entry, &[&lines.join("\n")])
+        if self.find(&entry).is_some() {
+            return true;
+        }
+        // The headers may differ, such as in the name of the host. Try the message behind the
+        // headers of this log that have the same level.
+        let level = |header: &Header, tokens: &[Cow<str>], skip: usize| -> Vec<String> {
+            header.levels(tokens, skip).map(str::to_string).collect()
+        };
+        let tokens = std::mem::take(&mut entry.tokens);
+        let own = Some((&*other.header, other.header.skip(&tokens)));
+        let similar = self.header.skip_similar(&tokens);
+        let messages: Vec<(Vec<String>, &[Cow<str>])> = (own.into_iter())
+            .chain(similar.map(|skip| (&*self.header, skip)))
+            .map(|(header, skip)| (level(header, &tokens, skip), &tokens[skip..]))
+            .collect();
+        let mut tried: HashSet<&[String]> = HashSet::new();
+        for c in self.clusters.iter().filter(|c| c.count > 0) {
+            let skip = self.header.skip(&c.template);
+            let header = &c.template[..skip];
+            if tried.len() >= MAX_HEADERS || !tried.insert(header) {
+                continue;
+            }
+            let header: Vec<Cow<str>> = header.iter().map(|t| t.as_str().into()).collect();
+            let levels = level(&self.header, &header, skip);
+            for (_, message) in messages.iter().filter(|(l, _)| *l == levels) {
+                entry.tokens = header.iter().chain(*message).cloned().collect();
+                if self.find(&entry).is_some() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The cluster that this entry would join.
+    fn find(&self, entry: &Entry) -> Option<usize> {
+        let skip = self.header.skip(&entry.tokens);
+        let key = group_key(entry, &self.header, skip, self.config.prefix_depth);
+        let bucket = self.groups.get(&key)?;
+        best_match(bucket, &self.clusters, entry, skip, &self.config)
     }
 
     /// The clusters so far. One whose lines were moved to another has a count of 0.
@@ -471,28 +516,8 @@ impl Drain {
             config, clusters, ..
         } = self;
 
-        // Find the most similar template in this bucket.
-        let words_needed = config.similarity.min(MIN_WORDS);
-        let mut best: Option<(usize, f64)> = None;
-        for &idx in &bucket.clusters {
-            let template = &clusters[idx].template;
-            if template.len() != tokens.len() || clusters[idx].trace != entry.trace {
-                continue; // hash collision between buckets
-            }
-            if !apart.allows(&template[skip..], &tokens[skip..]) {
-                continue;
-            }
-            let sim = similarity(&template[skip..], &tokens[skip..]);
-            if sim >= config.similarity
-                && best.is_none_or(|(_, b)| sim > b)
-                && share_words(&template[skip..], &tokens[skip..], words_needed)
-            {
-                best = Some((idx, sim));
-            }
-        }
-
-        match best {
-            Some((idx, _)) => {
+        match best_match(bucket, clusters, &entry, skip, config) {
+            Some(idx) => {
                 let c = &mut clusters[idx];
                 for (i, (slot, tok)) in c.template.iter_mut().zip(tokens).enumerate() {
                     let tok: &str = tok.as_ref();
@@ -566,6 +591,36 @@ impl Drain {
     }
 }
 
+/// Find the most similar template in this bucket.
+fn best_match(
+    bucket: &Bucket,
+    clusters: &[Cluster],
+    entry: &Entry,
+    skip: usize,
+    config: &Config,
+) -> Option<usize> {
+    let tokens = &entry.tokens;
+    let words_needed = config.similarity.min(MIN_WORDS);
+    let mut best: Option<(usize, f64)> = None;
+    for &idx in &bucket.clusters {
+        let template = &clusters[idx].template;
+        if template.len() != tokens.len() || clusters[idx].trace != entry.trace {
+            continue; // hash collision between buckets
+        }
+        if !bucket.apart.allows(&template[skip..], &tokens[skip..]) {
+            continue;
+        }
+        let sim = similarity(&template[skip..], &tokens[skip..]);
+        if sim >= config.similarity
+            && best.is_none_or(|(_, b)| sim > b)
+            && share_words(&template[skip..], &tokens[skip..], words_needed)
+        {
+            best = Some((idx, sim));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
 /// A log line, a stack trace, or a template that stands for many of either.
 struct Entry<'a> {
     tokens: Vec<Cow<'a, str>>,
@@ -581,6 +636,14 @@ struct Entry<'a> {
 }
 
 impl<'a> Entry<'a> {
+    /// The lines of one entry: a log line, or a whole stack trace.
+    fn of(lines: &[&'a str], line_no: usize) -> Option<Self> {
+        Some(match trace::find(lines).first() {
+            Some(trace) => Entry::from_trace(trace, lines, line_no),
+            None => Entry::read(lines.first()?, line_no),
+        })
+    }
+
     fn read(line: &'a str, line_no: usize) -> Self {
         let (tokens, severity, trace) = match read_json(line) {
             // Field names can contain such words too, so only look at what is kept.

@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 fn logscan() -> Command {
@@ -410,11 +411,7 @@ fn watch_reads_a_pipe_that_stays_open() {
 fn watch_explains_what_it_can_not_read() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("old.gz"), b"\x1f\x8b\x08\0\0").unwrap();
-    for (file, message) in [
-        ("old.gz", "compressed"),
-        (".", "folder"),
-        ("no.log", "no.log"),
-    ] {
+    for (file, message) in [("old.gz", "compressed"), ("no.log", "no.log")] {
         let output = logscan()
             .current_dir(&dir)
             .args(["watch", file])
@@ -443,4 +440,95 @@ fn watch_reports_a_known_error_that_surges() {
     assert_eq!(new["surge"]["last_minute"], 25);
     assert_eq!(new["surge"]["per_minute_before"], 1.0);
     assert_eq!(new["line"], 85);
+}
+
+#[test]
+fn watch_follows_the_logs_in_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("logs");
+    fs::create_dir_all(logs.join("api")).unwrap();
+    let append = |name: &str, text: &str| {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(logs.join(name))
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    };
+    append("web.log", "INFO started\nERROR job 1 failed\n");
+    append("api/api.log", "INFO started\n");
+    append("web.log.1", "ERROR old\n");
+    append("data.bin", "\0\0\0");
+    append("other.txt", "INFO not in the folder\n");
+    fs::rename(logs.join("other.txt"), dir.path().join("other.txt")).unwrap();
+    let watch = Watch::start(
+        logscan()
+            .current_dir(&dir)
+            .args(["watch", "logs", "other.txt"]),
+    );
+    assert!(watch.next().starts_with("Left out in folders: 2 files"));
+    assert!(watch.next().starts_with("Read 4 lines in 3 files."));
+    let path = |name: &str| Path::new("logs").join(name).display().to_string();
+
+    // Known in another log, and new.
+    append("api/api.log", "ERROR job 2 failed\nERROR disk full\n");
+    let api = Path::new("api").join("api.log");
+    let api = path(api.to_str().unwrap());
+    assert_eq!(watch.next(), format!("{api} line 3  !! ERROR disk full"));
+    append("web.log", "ERROR disk full\nFATAL gone\n");
+    assert_eq!(
+        watch.next(),
+        format!("{} line 4  !! FATAL gone", path("web.log"))
+    );
+
+    // A new file, with an error that is known and one that is not.
+    append("job.log", "ERROR disk full\nERROR no route to db\n");
+    assert_eq!(watch.next(), format!("New log: {}", path("job.log")));
+    assert_eq!(
+        watch.next(),
+        format!("{} line 2  !! ERROR no route to db", path("job.log"))
+    );
+
+    // A file that was renamed is not new, but the one that takes its place is.
+    fs::rename(logs.join("web.log"), logs.join("web-2026-12-04.log")).unwrap();
+    append("web.log", "ERROR job 3 failed\nFATAL lost\n");
+    assert!(watch.next().starts_with(&path("web.log")));
+    assert_eq!(
+        watch.next(),
+        format!("{} line 2  !! FATAL lost", path("web.log"))
+    );
+    std::thread::sleep(std::time::Duration::from_millis(2_500));
+    append("web-2026-12-04.log", "FATAL one more line\n");
+    assert_eq!(
+        watch.next(),
+        format!(
+            "{} line 5  !! FATAL one more line",
+            path("web-2026-12-04.log")
+        )
+    );
+}
+
+#[test]
+fn watch_reads_a_pipe_and_a_file_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.log");
+    fs::write(&path, "ERROR disk full\n").unwrap();
+    let mut watch = Watch::start(
+        logscan()
+            .current_dir(&dir)
+            .args(["watch", "--json", "-", "app.log"])
+            .stdin(Stdio::piped()),
+    );
+    assert!(watch.next().starts_with("Read 1 lines in 1 file."));
+    let mut pipe = watch.child.stdin.take().unwrap();
+    pipe.write_all(b"ERROR disk full\nFATAL gone\n").unwrap();
+    let new: serde_json::Value = serde_json::from_str(&watch.next()).unwrap();
+    assert_eq!((&new["file"], &new["line"]), (&"stdin".into(), &2.into()));
+
+    // The file is still watched when the pipe has ended.
+    drop(pipe);
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    file.write_all(b"FATAL gone\nFATAL lost\n").unwrap();
+    let new: serde_json::Value = serde_json::from_str(&watch.next()).unwrap();
+    assert_eq!((&new["file"], &new["line"]), (&"app.log".into(), &3.into()));
 }

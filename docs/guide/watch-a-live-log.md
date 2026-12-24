@@ -42,6 +42,27 @@ The average comes from the timestamps in the file, so it is known from the start
 
 This needs version 0.6.0 or newer.
 
+## Watch several logs or a folder
+
+Give several files, or a folder to watch all logs in it. Each line then starts with the log that the error is in:
+
+```text
+$ logscan watch logs/ /var/log/nginx/error.log
+Left out in folders: 3 files that are compressed, old, not text or can't be read.
+Read 48210 lines in 4 files. New kinds of errors, and known ones that surge, appear below. Press Ctrl+C to stop.
+logs/api.log line 20,114  !! 2026-12-04T15:56:41.310Z ERROR payment gateway refused card token
+New log: logs/worker-2.log
+logs/worker-2.log line 7  !! 2026-12-04T15:57:03.118Z ERROR queue is full
+```
+
+- An error is new only if none of the logs has it. If a problem shows up in several logs with the same message, you see it once, for the first log that has it.
+- A surge is measured for each log separately.
+- New files in a folder are watched from the moment they appear, also in the folders in it. A file that log rotation only renamed is not read as new.
+- Rotated files such as `app.log.1`, compressed ones, hidden ones and files that aren't text are left out.
+- It watches up to 100 files. If the folders have more, it takes the ones that changed last.
+
+This needs version 0.6.0 or newer.
+
 ## Watch a container or service
 
 Use `-` to read from a command that keeps running:
@@ -73,4 +94,4 @@ done
 - **An error that gets more common slowly is not reported.** Use [`logscan diff`](what-changed-since-a-deploy.md) for that.
 - **Lines that don't sound like trouble are left out.** `--all` prints every new pattern.
 - **In a log that has just started, an error can appear late or twice.** logscan needs some lines to find out what they all start with.
-- **It watches one log.** Run it once for each file.
+- **Errors in rotated files of a folder are not known.** If one of them comes back, it is printed as new.

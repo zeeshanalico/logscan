@@ -2,7 +2,7 @@
 //! one becomes much more frequent.
 //!
 //! [`Watcher`] adds the lines to a [`Drain`] as they come. An entry that starts a new cluster is a
-//! new kind of entry. Two things make that harder than it sounds:
+//! new kind of entry. [`WatchGroup`] does this for several logs. Two things make that harder than it sounds:
 //!
 //! - **The lines of a crash don't arrive all at once.** Lines wait for [`SETTLE`] before they are
 //!   read, and those of a stack trace until its last line has waited that long.
@@ -62,7 +62,8 @@ const MIN_RATIO: f64 = 5.0;
 const MIN_MINUTES: u64 = 5;
 /// Report it again only after its rate was normal for this long.
 const CALM: Duration = Duration::from_secs(600);
-/// What comes this soon through a pipe may be old lines, as from `docker logs -f`.
+/// What comes this soon through a pipe, or in a new file, may be old lines, as from
+/// `docker logs -f`.
 const BACKLOG: Duration = Duration::from_secs(10);
 /// The last minute is counted in this many parts.
 const PARTS: usize = 6;
@@ -71,6 +72,9 @@ const PART: Duration = Duration::from_secs(10);
 /// A kind of entry that the log didn't have before, or that is much more frequent now.
 #[derive(Debug, Clone, Serialize)]
 pub struct NewPattern {
+    /// The log that it is in, if [`WatchGroup`] watches several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     /// 1-based line number.
     pub line: usize,
     /// It contains an error-like word (error, panic, timeout, ...), or is a stack trace.
@@ -86,6 +90,9 @@ pub struct NewPattern {
     pub surge: Option<Surge>,
     #[serde(skip)]
     text: (String, Option<String>),
+    /// The whole entry.
+    #[serde(skip)]
+    lines: Vec<String>,
 }
 
 /// How much more frequent a known kind of entry became.
@@ -98,9 +105,10 @@ pub struct Surge {
 }
 
 impl NewPattern {
-    fn new(c: &Cluster) -> Self {
+    fn new(c: &Cluster, entry: &Entry) -> Self {
         let example = c.examples.first().map_or("", String::as_str);
         NewPattern {
+            file: None,
             line: c.first_line,
             flagged: c.flagged,
             template: truncate(&c.template_string(), max_chars(c)),
@@ -108,6 +116,7 @@ impl NewPattern {
             location: c.location().map(str::to_string),
             surge: None,
             text: rare_text(c),
+            lines: entry.lines.clone(),
         }
     }
 
@@ -118,7 +127,7 @@ impl NewPattern {
             surge: Some(surge),
             text: (example.clone(), None),
             example,
-            ..NewPattern::new(c)
+            ..NewPattern::new(c, latest)
         }
     }
 
@@ -136,7 +145,11 @@ impl NewPattern {
             let now = group_digits(s.last_minute);
             format!("{now}x in the last minute, before {before} per minute  ")
         });
-        let mut out = format!("line {line}  {surge}{mark}{title}\n");
+        let file = self
+            .file
+            .as_ref()
+            .map_or(String::new(), |f| format!("{f} "));
+        let mut out = format!("{file}line {line}  {surge}{mark}{title}\n");
         write_location(&mut out, self.location.as_deref());
         if let Some(example) = example {
             out.push_str(&format!("      e.g. {example}\n"));
@@ -171,6 +184,8 @@ pub struct Watcher {
     line: usize,
     waiting: VecDeque<Line>,
     drain: Drain,
+    /// What the lines that were there before are, as long as some of them are waiting.
+    old: Option<Drain>,
     /// All entries so far, until the header is certain.
     kept: Option<Kept>,
     /// How often the clusters of `drain` were added lately, by their position.
@@ -182,8 +197,8 @@ pub struct Watcher {
     /// Minutes with lines since then, and the latest of them, counted from `start`.
     minutes: u64,
     last_minute: Option<u64>,
-    /// The log is a pipe, which may start with old lines.
-    is_pipe: bool,
+    /// Until `BACKLOG` after this, what is added may have been written long before.
+    backlog: Backlog,
 }
 
 struct Line {
@@ -225,6 +240,14 @@ enum Added {
         /// `Watcher::minutes` at that time.
         minute: u64,
     },
+}
+
+#[derive(Clone, Copy)]
+enum Backlog {
+    /// From the first line on.
+    AtStart,
+    Since(Instant),
+    None,
 }
 
 /// How often a kind of entry was added lately.
@@ -274,6 +297,7 @@ impl Watcher {
         };
         Watcher {
             drain: Drain::new(config.clone()),
+            old: None,
             config,
             all,
             input: Lines::default(),
@@ -290,7 +314,7 @@ impl Watcher {
             old_minutes: 0,
             minutes: 0,
             last_minute: None,
-            is_pipe: true,
+            backlog: Backlog::AtStart,
         }
     }
 
@@ -313,7 +337,7 @@ impl Watcher {
             ));
         }
 
-        self.is_pipe = false;
+        self.backlog = Backlog::None;
         let mut start = 0;
         if len > SMALL_LOG {
             let (encoding, bom) = Encoding::detect(&head);
@@ -337,7 +361,9 @@ impl Watcher {
                 None => decode(rest.clone()),
             };
             let mut blocks = Blocks::new(Cursor::new(text), self.config.chunk_lines);
-            self.old_minutes += learn(&mut blocks, &self.config)?.minutes as u64;
+            let learned = learn(&mut blocks, &self.config)?;
+            self.old_minutes += learned.minutes as u64;
+            self.old = Some(learned.drain);
         }
         if self.old_minutes == 0 {
             for (i, c) in self.drain.clusters().iter().enumerate() {
@@ -362,6 +388,7 @@ impl Watcher {
         self.end_line(now);
         self.input = Lines::default();
         self.line = 0;
+        self.backlog = Backlog::Since(now);
     }
 
     /// Lines so far in the current file.
@@ -396,6 +423,10 @@ impl Watcher {
 
     /// The remaining new kinds of errors, when nothing will be added anymore.
     pub fn finish(mut self, now: Instant) -> Vec<NewPattern> {
+        self.read_all(now)
+    }
+
+    fn read_all(&mut self, now: Instant) -> Vec<NewPattern> {
         self.end_line(now);
         self.read(self.waiting.len())
     }
@@ -421,6 +452,9 @@ impl Watcher {
     /// Read the first `n` lines that are waiting.
     fn read(&mut self, n: usize) -> Vec<NewPattern> {
         let lines: Vec<Line> = self.waiting.drain(..n).collect();
+        if !self.waiting.front().is_some_and(|line| line.known) {
+            self.old = None;
+        }
         let mut new: Vec<Entry> = Vec::new();
         for (mut entry, line_at) in entries(lines) {
             entry.added = self.when(line_at);
@@ -476,7 +510,10 @@ impl Watcher {
             };
         };
         let since = at - *self.start.get_or_insert(at);
-        if self.is_pipe && since < BACKLOG {
+        if let Backlog::AtStart = self.backlog {
+            self.backlog = Backlog::Since(at);
+        }
+        if matches!(self.backlog, Backlog::Since(from) if at - from < BACKLOG) {
             return Added::Unknown;
         }
         let minute = since.as_secs() / 60;
@@ -516,9 +553,15 @@ impl Watcher {
         rate.surge = rate.surge.max(entry.surge);
         if is_new && !entry.known && self.is_wanted(cluster) {
             entry.known = true;
-            found.push(NewPattern::new(cluster));
+            found.push(NewPattern::new(cluster, entry));
         }
         Some(i)
+    }
+
+    /// Does this log already have such an entry? It is from the log of `drain`.
+    fn knows(&self, lines: &[&str], drain: &Drain) -> bool {
+        let mut drains = [Some(&self.drain), self.old.as_ref()].into_iter().flatten();
+        drains.any(|d| d.knows(lines, drain))
     }
 
     fn is_wanted(&self, c: &Cluster) -> bool {
@@ -575,6 +618,67 @@ impl Watcher {
         }
         surges.reverse();
         found.extend(surges);
+    }
+}
+
+/// Several logs that are watched together. A kind of error is only new if none of them has it.
+///
+/// Every log has its own header, line numbers and rates, so they can be in different formats.
+pub struct WatchGroup {
+    config: Config,
+    all: bool,
+    logs: Vec<(Option<String>, Watcher)>,
+}
+
+impl WatchGroup {
+    /// See [`Watcher::new`].
+    pub fn new(config: Config, all: bool) -> Self {
+        WatchGroup {
+            config,
+            all,
+            logs: Vec::new(),
+        }
+    }
+
+    /// Add a log and return its position, for [`WatchGroup::log`]. The name is for
+    /// [`NewPattern::file`].
+    pub fn add_log(&mut self, name: Option<String>) -> usize {
+        let watcher = Watcher::new(self.config.clone(), self.all);
+        self.logs.push((name, watcher));
+        self.logs.len() - 1
+    }
+
+    pub fn log(&mut self, position: usize) -> &mut Watcher {
+        &mut self.logs[position].1
+    }
+
+    /// Like [`Watcher::new_patterns`], for all logs.
+    pub fn new_patterns(&mut self, now: Instant) -> Vec<NewPattern> {
+        self.each(|watcher| watcher.new_patterns(now))
+    }
+
+    /// Like [`Watcher::finish`], for all logs.
+    pub fn finish(mut self, now: Instant) -> Vec<NewPattern> {
+        self.each(|watcher| watcher.read_all(now))
+    }
+
+    fn each(&mut self, read: impl Fn(&mut Watcher) -> Vec<NewPattern>) -> Vec<NewPattern> {
+        let mut found = Vec::new();
+        for i in 0..self.logs.len() {
+            for mut pattern in read(&mut self.logs[i].1) {
+                let lines: Vec<&str> = pattern.lines.iter().map(String::as_str).collect();
+                let drain = &self.logs[i].1.drain;
+                let mut others = (self.logs.iter().enumerate()).filter(|(j, _)| *j != i);
+                if pattern.surge.is_none()
+                    && others.any(|(_, (_, other))| other.knows(&lines, drain))
+                {
+                    continue;
+                }
+                pattern.file.clone_from(&self.logs[i].0);
+                found.push(pattern);
+            }
+        }
+        found
     }
 }
 
@@ -1044,5 +1148,136 @@ Exception in thread \"main\" java.lang.IllegalStateException: no order 7
         );
         assert_eq!(minutes(&mut test, 10, 1), []);
         assert_eq!(minutes(&mut test, 1, 20).len(), 1);
+    }
+
+    /// A group of logs that already have these lines.
+    fn group(logs: &[&str], now: Instant) -> WatchGroup {
+        let mut group = WatchGroup::new(Config::default(), false);
+        for (i, log) in logs.iter().enumerate() {
+            let i = group.add_log(Some(format!("{i}.log")));
+            group
+                .log(i)
+                .learn(Cursor::new(log.to_string()), now)
+                .unwrap();
+        }
+        group
+    }
+
+    fn syslog(host: &str, lines: usize) -> String {
+        let text = [
+            "started",
+            "job 7 done",
+            "GET /users/3 200 ok",
+            "error: lost the db host",
+        ];
+        let line = |i: usize| {
+            format!(
+                "Dec 10 06:55:{:02} {host} app[{i}]: {}\n",
+                i % 60,
+                text[i % 4]
+            )
+        };
+        (0..lines).map(line).collect()
+    }
+
+    #[test]
+    fn an_error_is_only_new_if_no_log_has_it() {
+        let now = Instant::now();
+        let json = "{\"level\":\"error\",\"msg\":\"no route to cache\"}\n".repeat(3);
+        // Different hosts, another format, and a log that is still empty.
+        let mut group = group(&[&syslog("web-a", 200), &syslog("db", 200), &json, ""], now);
+        let add = |group: &mut WatchGroup, i: usize, text: &str| {
+            group.log(i).add(text.as_bytes(), now);
+        };
+        add(
+            &mut group,
+            0,
+            "Dec 10 07:00:01 web-a app[9]: error: disk is full now\n",
+        );
+        add(
+            &mut group,
+            1,
+            "Dec 10 07:00:01 db app[9]: error: disk is full now\n",
+        );
+        add(
+            &mut group,
+            1,
+            "Dec 10 07:00:01 db app[9]: error: lost the db host\n",
+        );
+        add(
+            &mut group,
+            3,
+            "Dec 10 07:00:01 web-a app[9]: error: lost the db host\n",
+        );
+        add(
+            &mut group,
+            3,
+            "Dec 10 07:00:01 web-a app[9]: error: cache is gone now\n",
+        );
+        let new = group.new_patterns(now + SETTLE);
+        let new: Vec<String> = new.iter().map(NewPattern::render).collect();
+        assert_eq!(new.len(), 2, "{new:?}");
+        assert_eq!(
+            new[0],
+            "0.log line 201  !! Dec 10 07:00:01 web-a app[9]: error: disk is full now\n"
+        );
+        assert!(new[1].starts_with("3.log line 2  "), "{new:?}");
+    }
+
+    /// The level is part of the header there, but still tells errors apart.
+    #[test]
+    fn another_level_in_another_log_is_new() {
+        let log = |host: &str, level: &str| -> String {
+            let text = ["cache is slow", "started", "GET /users/3 200 ok"];
+            let line = |i: usize| {
+                let level = if i.is_multiple_of(3) { level } else { "INFO" };
+                format!(
+                    "2026-12-04 08:00:{:02} {level} [{host}] {}\n",
+                    i % 60,
+                    text[i % 3]
+                )
+            };
+            (0..300).map(line).collect()
+        };
+        let now = Instant::now();
+        let mut group = group(&[&log("a", "WARN"), &log("b", "INFO")], now);
+        group
+            .log(1)
+            .add(b"2026-12-04 08:10:00 WARN [b] cache is slow\n", now);
+        assert!(group.new_patterns(now + SETTLE).is_empty());
+        group.log(1).add(
+            b"2026-12-04 08:10:00 ERROR [b] cache is slow\n",
+            now + SETTLE,
+        );
+        assert_eq!(group.new_patterns(now + SETTLE * 2).len(), 1);
+    }
+
+    /// Many lines are read at once, before the old ones of the other log have waited long enough.
+    #[test]
+    fn old_lines_count_before_they_are_read() {
+        let now = Instant::now();
+        let mut group = group(&["", "ERROR disk full\n"], now);
+        let lines = "ERROR disk full\n".repeat(MAX_WAITING + 1);
+        group.log(0).add(lines.as_bytes(), now);
+        assert!(group.new_patterns(now).is_empty());
+        group.log(0).add(b"ERROR lost\n", now);
+        assert_eq!(group.new_patterns(now + SETTLE).len(), 1);
+    }
+
+    #[test]
+    fn a_crash_in_two_logs_is_new_once() {
+        let now = Instant::now();
+        let mut group = group(&["", ""], now);
+        group.log(0).add(CRASH.as_bytes(), now);
+        group.log(1).add(CRASH.as_bytes(), now);
+        assert_eq!(group.finish(now).len(), 1);
+    }
+
+    /// Log rotation can copy a whole log to a new file.
+    #[test]
+    fn old_lines_in_a_new_file_are_no_surge() {
+        let mut test = Test::after(history(100));
+        test.watcher.next_file(test.now);
+        assert!(test.new_after(history(100).repeat(3)).is_empty());
     }
 }
