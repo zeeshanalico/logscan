@@ -1,11 +1,11 @@
 ---
 title: "Analyze logs with Claude Code: the logscan MCP server"
 order: 5
-description: "Let Claude Code and other AI agents analyze large log files by themselves with the logscan MCP server and its four tools."
+description: "Let Claude Code and other AI agents analyze large log files by themselves with the logscan MCP server and its five tools."
 ---
 # Analyze logs with Claude Code and other MCP clients
 
-The logscan MCP server lets Claude Code and other AI agents analyze large log files by themselves. The agent gets four tools, `summarize`, `diff`, `show` and `trace`, so it can read a whole log as a short summary instead of filling its context with raw lines.
+The logscan MCP server lets Claude Code and other AI agents analyze large log files by themselves. The agent gets five tools, `summarize`, `diff`, `show`, `trace` and `watch`, so it can read a whole log as a short summary instead of filling its context with raw lines.
 
 ## Set it up in Claude Code
 
@@ -79,9 +79,47 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 | `max_tokens` | 3400 | Approximate size of the result |
 | `json` | false | Return JSON |
 
-`diff`, `times` and `show`'s `since` need version 0.2.0 or newer, and `trace` needs 0.4.0. Before 0.3.0, the argument is `file` and takes a single uncompressed file. Newer versions still accept that name.
+**`watch`** returns the errors that are new in [a live log](watch-a-live-log.md) since the agent last called it.
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `files` | required | Paths of logs that are being written, or of folders. The same in every call |
+| `wait` | 0 | Wait up to this many seconds for a new error, at most 45 |
+| `all` | false | Return every new pattern, not only what looks like errors or trouble |
+| `max_tokens` | 3400 | Approximate size of the result. What doesn't fit is in the next one |
+| `similarity` | 0.5 | How alike lines must be to share a pattern |
+| `json` | false | Return JSON |
+
+`diff`, `times` and `show`'s `since` need version 0.2.0 or newer, `trace` needs 0.4.0, and `watch` needs 0.6.0. Before 0.3.0, the argument is `file` and takes a single uncompressed file. Newer versions still accept that name.
 
 The agent sees the same text as the [command line](analyze-large-log-files.md) prints, and the ids work in both.
+
+## Let the agent check a deploy
+
+With `watch`, the agent can make a change and then tell you which errors it caused:
+
+> Watch /var/log/app.log with logscan, deploy, and tell me about any new errors in the next two minutes.
+
+The first call starts the watch, and errors that the log already has are not new. Each later call says what came since the one before:
+
+```text
+Since the last check 32 s ago, 4,120 lines were added.
+
+New kinds of errors:
+line 1,000,214  !! 2026-12-04T15:56:41.310Z ERROR payment gateway refused card token
+      12x, last at line 1,003,877
+
+Reported before, and written again since the last check:
+line 1,000,105  !! 2026-12-04T15:52:07.118Z ERROR queue is full
+      again 3x, last at line 1,004,020
+```
+
+- The last part shows if a fix worked: an error that was reported before is listed again as long as it is still written.
+- [Known errors that surge](watch-a-live-log.md#see-when-a-known-error-surges) are listed too.
+- The server follows the logs between the calls, also through log rotation. It stops when the session ends.
+- It can watch 3 sets of files at once. A fourth ends the one that was not asked for the longest.
+- Agents that share a server and watch the same files also share the watch, so each error goes to only one of them.
+- To watch a container, write its log to a file first, such as with `docker logs -f app > /tmp/app.log 2>&1 &`.
 
 ## Help the agent use it well
 
@@ -92,6 +130,7 @@ For log files over a few hundred lines, call logscan `summarize` before reading 
 grepping the file. If it says that patterns were omitted, raise max_tokens. Use `show`
 for the real lines. If something broke after a known time, use `diff`.
 To see what happened to one request, use `trace` with its id.
+Before a deploy or restart, call `watch` on the log, and call it again afterwards.
 ```
 
 ## What it can access

@@ -26,6 +26,7 @@
 //! [`trace_request`] lists all lines that have the id of one request, in order of time.
 //!
 //! [`Watcher`] gets a log while it is being written, and says when a new kind of error appears.
+//! [`Follower`] does this for files and folders on disk.
 
 mod blocks;
 mod compare;
@@ -33,6 +34,7 @@ mod decode;
 pub mod drain;
 mod files;
 mod fnv;
+mod follow;
 mod header;
 mod json;
 pub mod mask;
@@ -50,14 +52,15 @@ pub use compare::{compare, examples_since, render_comparison, Change, Comparison
 pub use decode::decode;
 pub use drain::{parse, parse_parallel, parse_reader, Cluster, Config, Drain, WILDCARD};
 pub use files::Logs;
+pub use follow::Follower;
 pub use places::{FileCount, FileLines, Files, PatternFiles};
 pub use request::{render_request, trace_request, OtherId, Request, RequestEntry};
 pub use summary::{
-    examples, normalize_id, render_examples, render_text, summarize, summarize_logs,
+    examples, group_digits, normalize_id, render_examples, render_text, summarize, summarize_logs,
     summarize_with_times, LogTimes, Pattern, PatternTimes, Summary, SummaryOptions,
 };
 pub use timeline::{LogError, TimeError};
-pub use watch::{NewPattern, Surge, WatchGroup, Watcher};
+pub use watch::{NewPattern, Repeat, Surge, WatchGroup, Watcher};
 
 /// Compiles and runs the README example as a doc test.
 #[cfg(doctest)]

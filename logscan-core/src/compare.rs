@@ -143,7 +143,7 @@ pub fn compare<'a>(
             location: c.location().map(str::to_string),
             before,
             after,
-            ratio: (!is_new).then(|| after as f64 / (before as f64 * length_ratio)),
+            ratio: (!is_new).then_some(after as f64 / (before as f64 * length_ratio)),
             first: c
                 .tally
                 .as_ref()

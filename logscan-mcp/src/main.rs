@@ -1,6 +1,10 @@
-//! MCP server exposing `summarize`, `diff`, `show` and `trace` as tools over stdio.
+//! MCP server exposing `summarize`, `diff`, `show`, `trace` and `watch` as tools over stdio.
 //!
 //! Stdout carries the protocol, so nothing else may be printed there.
+
+mod watch;
+
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use logscan_core::{
@@ -9,9 +13,13 @@ use logscan_core::{
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{tool, tool_handler, tool_router, transport::stdio, ServerHandler, ServiceExt};
+use rmcp::service::RequestContext;
+use rmcp::{
+    tool, tool_handler, tool_router, transport::stdio, RoleServer, ServerHandler, ServiceExt,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer};
+use watch::{Request, Watches};
 
 // The static Linux downloads use musl, whose own allocator is very slow when many threads allocate.
 #[cfg(target_env = "musl")]
@@ -21,7 +29,8 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 const INSTRUCTIONS: &str = "Compress large log files into a few patterns. Call `summarize` first \
     instead of reading or grepping a big log, then `show` with a pattern id to see raw lines. If \
     something broke after a known time, such as a deploy, call `diff` to see what changed. To \
-    see what happened to one request, call `trace` with its id.";
+    see what happened to one request, call `trace` with its id. To find out if a \
+    change you are about to make causes errors, call `watch` before it and again after it.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +117,32 @@ struct TraceArgs {
     json: bool,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WatchArgs {
+    /// Paths of log files that are being written, or of folders of them. In folders, logs that
+    /// appear later are watched too. Prefer absolute paths, and pass the same ones in every call.
+    #[serde(alias = "file", deserialize_with = "one_or_many")]
+    files: Vec<String>,
+    /// Wait up to this many seconds for a new error, and return as soon as there is one. At most
+    /// 45. With 0, return what is new so far.
+    #[serde(default)]
+    wait: u64,
+    /// Return every new pattern, and not only those that look like errors or trouble.
+    #[serde(default)]
+    all: bool,
+    /// Approximate maximum size of the result, in LLM tokens. The next call returns what did not
+    /// fit.
+    #[serde(default = "default_max_tokens")]
+    max_tokens: usize,
+    /// How similar lines must be to share a pattern (0.0-1.0).
+    #[serde(default = "default_similarity")]
+    similarity: f64,
+    /// Return JSON instead of text. JSON is larger than max_tokens suggests.
+    #[serde(default)]
+    json: bool,
+}
+
 /// Accepts a single path too. It was the only way before logscan could read several files, and
 /// agents write it anyway.
 fn one_or_many<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
@@ -135,7 +170,10 @@ fn default_count() -> usize {
     5
 }
 
-struct LogscanServer;
+#[derive(Default)]
+struct LogscanServer {
+    watches: Watches,
+}
 
 #[tool_router]
 impl LogscanServer {
@@ -204,6 +242,45 @@ impl LogscanServer {
     async fn trace(&self, Parameters(args): Parameters<TraceArgs>) -> Result<String, String> {
         run_blocking(move || run_trace(&args)).await
     }
+
+    #[tool(
+        description = "Watch logs while they are being written. The first call starts watching and \
+            returns at once: call it before a deploy, a restart or a test. Every later call with the \
+            same arguments returns the kinds of errors that are new since the previous one, each \
+            with an example line and its count. It also lists known errors that suddenly became \
+            much more frequent, and errors it reported before that were written again, so you \
+            can check if a fix worked. Errors from before the first call are not new: use `diff` or \
+            `summarize` for those.",
+        annotations(
+            title = "Watch logs for new errors",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn watch(
+        &self,
+        Parameters(args): Parameters<WatchArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<String, String> {
+        self.run_watch(args, || context.ct.is_cancelled())
+            .await
+            .map_err(|e| format!("{e:#}"))
+    }
+}
+
+impl LogscanServer {
+    async fn run_watch(&self, args: WatchArgs, is_cancelled: impl Fn() -> bool) -> Result<String> {
+        let request = Request {
+            config: config_with(args.similarity)?,
+            files: args.files,
+            all: args.all,
+            wait: Duration::from_secs(args.wait),
+            max_tokens: args.max_tokens,
+            json: args.json,
+        };
+        self.watches.check(request, is_cancelled).await
+    }
 }
 
 #[tool_handler]
@@ -220,7 +297,11 @@ impl ServerHandler for LogscanServer {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    LogscanServer.serve(stdio()).await?.waiting().await?;
+    LogscanServer::default()
+        .serve(stdio())
+        .await?
+        .waiting()
+        .await?;
     Ok(())
 }
 

@@ -18,6 +18,7 @@ Start a new session and ask about a log, for example:
 - *Why did my app crash? The log is in `logs/app.log`.*
 - *What went wrong in `/var/log/nginx/error.log` last night?*
 - *We deployed at 15:10. What is new in `logs/app.log` since then?*
+- *Watch `logs/app.log`, restart the app, and tell me about any new errors.*
 
 Or run `/logscan:analyze-logs`.
 

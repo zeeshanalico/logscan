@@ -88,6 +88,10 @@ done
 
 [The options reference](options.md#logscan-watch) lists the fields. Known errors that surge are in there too, with a `surge` field. The `Read 1000000 lines` message goes to stderr, so it isn't in the way.
 
+## Let an AI agent watch
+
+The [logscan MCP server](claude-code-mcp.md#let-the-agent-check-a-deploy) has the same as a tool, `watch`. Claude Code can then deploy your app and tell you which new errors that caused.
+
 ## What it can miss
 
 - **Errors that look alike count as one kind.** `ERROR job 7 failed` and `ERROR job 8 failed` do, and so can messages that differ in a word or two. Use a higher [`--similarity`](options.md#choosing-a-similarity), such as 0.9, to tell more of them apart.

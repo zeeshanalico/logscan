@@ -405,13 +405,11 @@ impl Drain {
         self.add(Entry::of(lines, line_no)?, &[&lines.join("\n")])
     }
 
-    /// Would these lines of one entry, from the log of `other`, join a cluster of this log?
-    pub(crate) fn knows(&self, lines: &[&str], other: &Drain) -> bool {
-        let Some(mut entry) = Entry::of(lines, 1) else {
-            return true; // blank
-        };
-        if self.find(&entry).is_some() {
-            return true;
+    /// The cluster of this log that these lines of one entry, from the log of `other`, would join.
+    pub(crate) fn find_like(&self, lines: &[&str], other: &Drain) -> Option<usize> {
+        let mut entry = Entry::of(lines, 1)?;
+        if let Some(i) = self.find(&entry) {
+            return Some(i);
         }
         // The headers may differ, such as in the name of the host. Try the message behind the
         // headers of this log that have the same level.
@@ -436,12 +434,12 @@ impl Drain {
             let levels = level(&self.header, &header, skip);
             for (_, message) in messages.iter().filter(|(l, _)| *l == levels) {
                 entry.tokens = header.iter().chain(*message).cloned().collect();
-                if self.find(&entry).is_some() {
-                    return true;
+                if let Some(i) = self.find(&entry) {
+                    return Some(i);
                 }
             }
         }
-        false
+        None
     }
 
     /// The cluster that this entry would join.

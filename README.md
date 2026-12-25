@@ -65,7 +65,7 @@ cargo build --release
 ## Use it from an AI agent (MCP)
 
 `logscan-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that talks
-over stdio, so an agent can call `summarize`, `diff`, `show` and `trace` itself instead of grepping.
+over stdio, so an agent can call `summarize`, `diff`, `show`, `trace` and `watch` itself instead of grepping.
 
 ```bash
 cargo build --release -p logscan-mcp
@@ -98,6 +98,7 @@ Then ask, for example, *"Summarize /var/log/app.log and show me the rare errors.
 | `diff` | `files`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false) |
 | `show` | `files`, `id`, `count` (5), `since` (none), `similarity` (0.5) |
 | `trace` | `files`, `id`, `only` (false), `max_tokens` (3400), `json` (false) |
+| `watch` | `files`, `wait` (0 seconds), `all` (false), `max_tokens` (3400), `similarity` (0.5), `json` (false) |
 
 Arguments mean the same as in the CLI, and pattern ids work in both. `files` takes files,
 also gzip ones, and folders of logs. It can't have `-`, because stdin carries the protocol. Prefer absolute paths:
@@ -181,6 +182,9 @@ first appears. It can watch several files and folders. [The guide](docs/guide/wa
   Files are known by their identity on disk, so log rotation doesn't make old lines new.
 - **A known error that surges is printed too**: at least 10 entries in the last minute, and 5 times as many as in an
   average minute before. The average is known from the start if the file has timestamps.
+- **AI agents have it as the `watch` tool.** The server follows the logs in the background, and each call returns
+  the errors that are new since the last one, and reported ones that were written again
+  ([`follow.rs`](logscan-core/src/follow.rs), [`logscan-mcp/src/watch.rs`](logscan-mcp/src/watch.rs)).
 - **The first 10,000 entries of a small log are grouped again** each time their number doubles, because its
   header is not certain before that.
 
