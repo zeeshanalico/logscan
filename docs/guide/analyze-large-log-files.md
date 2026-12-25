@@ -102,6 +102,14 @@ first seen at line 600001
   2026-12-04T15:10:00.049Z ERROR db query timeout after 5120ms on pool replica-1
 ```
 
+If the pattern has more lines, `show` ends with the command that prints the next ones. It goes to stderr, so that only the lines are piped to another program:
+
+```console
+More lines: logscan show app.log 31d6dd9b -n 3 --after 600008
+```
+
+`--after` takes the line number of the last line that was printed. With several files it is `file:line`, for example `logs/api.log:600008`.
+
 The database timeouts begin at line 600,001. To read what happened just before, print that part of the file:
 
 ```console

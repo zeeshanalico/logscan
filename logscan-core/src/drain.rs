@@ -98,6 +98,10 @@ pub struct Config {
     /// Lines per chunk in [`parse_parallel`] and [`parse_reader`]. A chunk of very long lines
     /// ends earlier, to save memory.
     pub chunk_lines: usize,
+    /// Keep as examples only what comes after this place in the logs: a line number, or
+    /// `file:line` if there are several files, as [`Shown::next`](crate::Shown::next) gives it.
+    /// That is how to see the lines of a pattern that come after its first ones.
+    pub examples_after: Option<String>,
 }
 
 impl Default for Config {
@@ -107,6 +111,7 @@ impl Default for Config {
             prefix_depth: 2,
             max_examples: 3,
             chunk_lines: 50_000,
+            examples_after: None,
         }
     }
 }
@@ -150,6 +155,8 @@ pub(crate) struct Places {
     pub first: usize,
     /// The file of each of `Cluster::examples`.
     pub examples: Vec<usize>,
+    /// The line of each of `Cluster::examples` in its file, also while the file is being parsed.
+    pub lines: Vec<usize>,
 }
 
 /// `Cluster::count` and `Cluster::lines` of one file.
@@ -179,6 +186,7 @@ impl Cluster {
             counts: BTreeMap::from([(file, tally)]),
             first: file,
             examples: vec![file; self.examples.len()],
+            lines: std::mem::take(&mut self.places.lines),
         };
     }
 
@@ -206,6 +214,8 @@ impl Cluster {
         let new_examples = (self.examples.len()).saturating_sub(self.places.examples.len());
         let examples = places.examples.into_iter().take(new_examples);
         self.places.examples.extend(examples);
+        let new_lines = (self.examples.len()).saturating_sub(self.places.lines.len());
+        (self.places.lines).extend(places.lines.into_iter().take(new_lines));
         match (&mut self.tally, tally) {
             (Some(tally), Some(more)) => tally.merge(&more),
             (None, more) => self.tally = more,
@@ -219,6 +229,7 @@ impl Cluster {
         let mut c = self.clone();
         c.examples.truncate(count);
         c.places.examples.truncate(count);
+        c.places.lines.truncate(count);
         c
     }
 
@@ -234,9 +245,38 @@ impl Cluster {
     fn merge(&mut self, other: Cluster, max_examples: usize) {
         self.count += other.count;
         self.lines += other.lines;
-        let room = max_examples.saturating_sub(self.examples.len());
-        self.examples.extend(other.examples.into_iter().take(room));
+        self.examples.extend(other.examples);
         self.add_origin(other.first_line, other.tally, other.places);
+        self.keep_first_examples(max_examples);
+    }
+
+    /// Keep the examples that come first in the logs. Those of clusters that were added up are
+    /// not in that order, and the ones that are shown must be the first, or what is shown after
+    /// them would leave lines out.
+    fn keep_first_examples(&mut self, max_examples: usize) {
+        let Places {
+            examples: files,
+            lines,
+            ..
+        } = &mut self.places;
+        let count = self.examples.len();
+        if lines.len() == count {
+            // Without files, all are from the file that is being parsed.
+            let place = |i: usize| (files.get(i).copied().unwrap_or_default(), lines[i]);
+            if (1..count).any(|i| place(i - 1) > place(i)) {
+                let mut order: Vec<usize> = (0..count).collect();
+                order.sort_by_key(|&i| place(i));
+                let examples = &mut self.examples;
+                *examples = (order.iter().map(|&i| std::mem::take(&mut examples[i]))).collect();
+                if files.len() == count {
+                    *files = order.iter().map(|&i| files[i]).collect();
+                }
+                *lines = order.iter().map(|&i| lines[i]).collect();
+            }
+        }
+        self.examples.truncate(max_examples);
+        files.truncate(max_examples);
+        lines.truncate(max_examples);
     }
 
     pub fn template_string(&self) -> String {
@@ -389,7 +429,12 @@ impl Drain {
     /// Add consecutive raw log lines. A stack trace among them counts as one.
     /// `first_line_no` is 1-based.
     pub fn add_lines(&mut self, lines: &[&str], first_line_no: usize) {
-        self.add_entries(lines, first_line_no, |_, _| true);
+        self.add_lines_from(lines, first_line_no, 0);
+    }
+
+    /// Like [`Drain::add_lines`], with only the lines from this number on as examples.
+    fn add_lines_from(&mut self, lines: &[&str], first_line_no: usize, from: usize) {
+        self.add_entries(lines, first_line_no, |entry, _| entry.first_line >= from);
     }
 
     /// Like [`Drain::add_lines`], and also count the lines in their slots of time. `moments` is
@@ -400,8 +445,18 @@ impl Drain {
         first_line_no: usize,
         moments: Option<&[Moment]>,
         slots: &Slots,
+        from: usize,
     ) {
         self.add_entries(lines, first_line_no, |entry, i| {
+            if entry.first_line < from {
+                // Still counted below, but not an example.
+                if let Some(moment) = moments.map(|moments| moments[i]) {
+                    let mut tally = Tally::new(moment, slots.len());
+                    tally.add(moment, slots.of(moment), entry.lines);
+                    entry.tally = Some(tally);
+                }
+                return false;
+            }
             let Some(moment) = moments.map(|moments| moments[i]) else {
                 return slots.examples_from == 0;
             };
@@ -582,13 +637,23 @@ impl Drain {
                 }
                 c.count += entry.count;
                 c.lines += entry.lines;
-                for ex in examples {
-                    if c.examples.len() >= config.max_examples {
-                        break;
+                if !examples.is_empty() && entry.places.lines.len() == examples.len() {
+                    // A cluster, whose examples can be from before those that are here.
+                    c.examples
+                        .extend(examples.iter().map(|ex| (*ex).to_string()));
+                    c.add_origin(entry.first_line, entry.tally, entry.places);
+                    c.keep_first_examples(config.max_examples);
+                } else {
+                    // A line of the log, which comes after all that were added.
+                    for ex in examples {
+                        if c.examples.len() >= config.max_examples {
+                            break;
+                        }
+                        c.examples.push((*ex).to_string());
+                        c.places.lines.push(entry.first_line);
                     }
-                    c.examples.push((*ex).to_string());
+                    c.add_origin(entry.first_line, entry.tally, entry.places);
                 }
-                c.add_origin(entry.first_line, entry.tally, entry.places);
                 Some(idx)
             }
             None => {
@@ -602,6 +667,13 @@ impl Drain {
                     bucket.clusters.push(idx);
                 }
                 let too_many = apart != Apart::Nothing && bucket.clusters.len() > MAX_VARIANTS;
+                let kept = examples.len().min(config.max_examples);
+                let mut places = entry.places;
+                if places.lines.len() != examples.len() {
+                    places.lines = vec![entry.first_line; examples.len()];
+                }
+                places.lines.truncate(kept);
+                places.examples.truncate(kept);
                 clusters.push(Cluster {
                     template: tokens.iter().map(|t| t.to_string()).collect(),
                     count: entry.count,
@@ -618,7 +690,7 @@ impl Drain {
                         .collect(),
                     tally: entry.tally,
                     trace: entry.trace,
-                    places: entry.places,
+                    places,
                 });
                 if too_many {
                     return self.merge_variants(key, apart.next());
@@ -901,10 +973,49 @@ pub fn parse_reader(input: impl Read + Seek + Send, config: &Config) -> io::Resu
 
 pub(crate) fn parse_logs(blocks: &mut Blocks, config: &Config) -> io::Result<Vec<Cluster>> {
     let samples = read_samples(blocks)?;
+    let after = place_after(config, blocks)?;
     parse_blocks(blocks, &samples, config, |drain, block| {
         let lines: Vec<&str> = block.text.lines().collect();
-        drain.add_lines(&lines, block.first_line + 1);
+        drain.add_lines_from(&lines, block.first_line + 1, first_example(after, block));
     })
+}
+
+/// The file and line that [`Config::examples_after`] means. The files must be in the order in
+/// which they are read.
+fn place_after(config: &Config, blocks: &Blocks) -> io::Result<Option<(usize, usize)>> {
+    let Some(after) = &config.examples_after else {
+        return Ok(None);
+    };
+    let wrong = |problem: &str| {
+        let message = format!("can't go on after {after:?}: {problem}");
+        io::Error::new(io::ErrorKind::InvalidInput, message)
+    };
+    let logs = blocks.logs();
+    let (name, line) = match after.rsplit_once(':') {
+        Some((name, line)) => (Some(name), line),
+        None => (None, after.as_str()),
+    };
+    let line = line.trim().parse().ok().filter(|&line| line > 0);
+    let line = line.ok_or_else(|| wrong("it must end with the number of a line"))?;
+    let named = |name: &str| logs.files.iter().position(|file| file.name == name);
+    let file = match name {
+        Some(name) => named(name).ok_or_else(|| wrong("none of the logs has that name"))?,
+        None if logs.are_named() => return Err(wrong("it must say which file, as `file:line`")),
+        None => 0,
+    };
+    Ok(Some((file, line)))
+}
+
+/// The number of the first line of the block's file that can be an example.
+fn first_example(after: Option<(usize, usize)>, block: &Block) -> usize {
+    match after {
+        None => 0,
+        Some((file, line)) => match block.file.cmp(&file) {
+            Ordering::Less => usize::MAX,
+            Ordering::Equal => line + 1,
+            Ordering::Greater => 0,
+        },
+    }
 }
 
 /// Like [`parse_logs`], with a [`Tally`] for every cluster with lines from a file with times.
@@ -916,13 +1027,21 @@ pub(crate) fn parse_timed(
     timeline: &Timeline,
     slots: &Slots,
 ) -> io::Result<Vec<Cluster>> {
+    let after = place_after(config, blocks)?;
     parse_blocks(blocks, samples, config, |drain, block| {
         let mut clock = timeline.clock(block.file, block.index);
         let lines: Vec<&str> = block.text.lines().collect();
         let moments: Option<Vec<Moment>> = clock
             .as_mut()
             .map(|clock| lines.iter().map(|line| clock.read(line)).collect());
-        drain.add_timed_lines(&lines, block.first_line + 1, moments.as_deref(), slots);
+        let from = first_example(after, block);
+        drain.add_timed_lines(
+            &lines,
+            block.first_line + 1,
+            moments.as_deref(),
+            slots,
+            from,
+        );
     })
 }
 

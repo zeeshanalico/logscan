@@ -526,6 +526,43 @@ pub fn summarize_logs<'a>(
     Ok(ParsedLogs::read(logs, config)?.summarize(opts))
 }
 
+/// Lines of a pattern, and where to go on after them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub text: String,
+    /// How many lines the text has of the pattern, with a whole stack trace as one.
+    pub lines: usize,
+    /// The place of the last of them, if the pattern has more after it: what to set
+    /// [`Config::examples_after`] to for the next ones. It is only known if more lines were kept
+    /// than are shown.
+    pub next: Option<String>,
+}
+
+impl Shown {
+    /// The first `count` examples of the cluster, below `head`.
+    pub(crate) fn of(head: String, c: &Cluster, count: usize, names: Option<&Names>) -> Self {
+        let shown = c.with_examples(count);
+        let mut text = head;
+        match names {
+            Some(names) => names.write_examples(&mut text, &shown),
+            None => write_raw(&mut text, &shown.examples),
+        }
+        let last = count.checked_sub(1).filter(|_| c.examples.len() > count);
+        let next = last.and_then(|last| {
+            let line = c.places.lines.get(last)?;
+            Some(match names {
+                Some(names) => format!("{}:{line}", names.path(*c.places.examples.get(last)?)),
+                None => line.to_string(),
+            })
+        });
+        Shown {
+            text,
+            lines: shown.examples.len(),
+            next,
+        }
+    }
+}
+
 /// Logs that were parsed. They can be summarized, and the lines of their patterns shown, without
 /// reading them again.
 pub struct ParsedLogs {
@@ -580,22 +617,21 @@ impl ParsedLogs {
 
     /// Raw lines of one pattern, `count` of them at most and no more than were kept. `None` if
     /// no pattern has that id.
-    pub fn examples(&self, id: &str, count: usize) -> Option<String> {
+    pub fn examples(&self, id: &str, count: usize) -> Option<Shown> {
         let c = self.clusters.iter().find(|c| c.id() == id)?;
-        let c = &c.with_examples(count);
-        let Some(names) = &self.about.names else {
-            return Some(render_examples(c));
-        };
-        let mut out = format!("[{id}] {}x  {}\n", c.count, c.template_string());
-        write_location(&mut out, c.location());
-        out.push_str(&format!(
-            "first seen at line {} of {}\n{}\n\n",
-            c.first_line,
-            names.pattern(c).first,
-            names.render_counts(c)
-        ));
-        names.write_examples(&mut out, c);
-        Some(out)
+        let names = self.about.names.as_ref();
+        let mut head = format!("[{id}] {}x  {}\n", c.count, c.template_string());
+        write_location(&mut head, c.location());
+        match names {
+            Some(names) => head.push_str(&format!(
+                "first seen at line {} of {}\n{}\n\n",
+                c.first_line,
+                names.pattern(c).first,
+                names.render_counts(c)
+            )),
+            None => head.push_str(&format!("first seen at line {}\n\n", c.first_line)),
+        }
+        Some(Shown::of(head, c, count, names))
     }
 }
 
@@ -1099,7 +1135,8 @@ pub fn examples<'a>(
     id: &str,
     config: &Config,
 ) -> io::Result<Option<String>> {
-    Ok(ParsedLogs::read(logs, config)?.examples(id, config.max_examples))
+    let shown = ParsedLogs::read(logs, config)?.examples(id, config.max_examples);
+    Ok(shown.map(|shown| shown.text))
 }
 
 /// Lines to print of one stack trace. The end is often the server that called the program.
@@ -1796,9 +1833,98 @@ mod tests {
         for id in ids {
             for count in [1, 3] {
                 let again = examples(logs(&files), id, &config(count)).unwrap();
-                assert_eq!(parsed.examples(id, count), again, "{count} of {id}");
+                let shown = parsed.examples(id, count).map(|shown| shown.text);
+                assert_eq!(shown, again, "{count} of {id}");
             }
         }
         assert_eq!(parsed.examples("00000000", 3), None);
+    }
+
+    #[test]
+    fn pages_of_a_pattern_follow_each_other_and_leave_nothing_out() {
+        let text = |day: usize| -> String {
+            (0..40)
+                .map(|i| {
+                    format!(
+                        "2026-12-0{day} 08:{i:02}:00 INFO job {i} done\n\
+                         2026-12-0{day} 08:{i:02}:30 WARN queue is slow\n"
+                    )
+                })
+                .collect()
+        };
+        let files = [("logs/api.log", text(4)), ("logs/web.log", text(5))];
+        // Blocks of a few lines, so that the lines of a page come from several of them.
+        let config = |after: Option<String>| Config {
+            chunk_lines: 7,
+            max_examples: 6,
+            examples_after: after,
+            ..Config::default()
+        };
+        let summary = summarize_logs(logs(&files), &config(None), &SummaryOptions::default());
+        let patterns = summary.unwrap().frequent;
+        let id = &patterns
+            .iter()
+            .find(|p| p.template.contains("job"))
+            .unwrap()
+            .id;
+
+        let mut found = Vec::new();
+        let mut after = None;
+        let mut pages = 0;
+        loop {
+            let parsed = ParsedLogs::read(logs(&files), &config(after)).unwrap();
+            let shown = parsed.examples(id, 5).unwrap();
+            let lines = shown.text.lines().filter(|line| line.starts_with("  2026"));
+            found.extend(lines.map(|line| line.trim().to_string()));
+            pages += 1;
+            after = shown.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        let jobs = |(_, text): &(&str, String)| -> Vec<String> {
+            let lines = text.lines().filter(|line| line.contains("job"));
+            lines.map(str::to_string).collect()
+        };
+        let expected: Vec<String> = files.iter().flat_map(jobs).collect();
+        assert_eq!(found, expected);
+        assert_eq!(pages, 16);
+    }
+
+    #[test]
+    fn the_place_to_go_on_from_is_a_line_and_its_file_if_there_are_several() {
+        let text: String = (0..9).map(|i| format!("INFO job {i} done\n")).collect();
+        let config = |after: Option<&str>| Config {
+            max_examples: 4,
+            examples_after: after.map(str::to_string),
+            ..Config::default()
+        };
+        let show = |logs: Logs<'static>, after: Option<&str>| {
+            let parsed = ParsedLogs::read(logs, &config(after))?;
+            let id = parsed.summarize(&SummaryOptions::default()).frequent[0]
+                .id
+                .clone();
+            Ok::<_, io::Error>(parsed.examples(&id, 3).unwrap())
+        };
+        let one = || Logs::from(Cursor::new(text.clone().into_bytes()));
+        assert_eq!(show(one(), None).unwrap().next.as_deref(), Some("3"));
+        let rest = show(one(), Some("6")).unwrap();
+        assert!(rest
+            .text
+            .ends_with("\n  INFO job 6 done\n  INFO job 7 done\n  INFO job 8 done\n"));
+        assert_eq!(rest.next, None);
+
+        let two = || logs(&[("a.log", text.clone()), ("b.log", text.clone())]);
+        assert_eq!(show(two(), None).unwrap().next.as_deref(), Some("a.log:3"));
+        let next = show(two(), Some("a.log:8")).unwrap();
+        assert!(next
+            .text
+            .contains("a.log:\n  INFO job 8 done\nb.log:\n  INFO job 0 done\n"));
+        assert_eq!(next.next.as_deref(), Some("b.log:2"));
+
+        for wrong in ["c.log:3", "3", "a.log:x", "a.log:0"] {
+            let error = show(two(), Some(wrong)).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{wrong}");
+        }
     }
 }

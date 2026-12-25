@@ -65,7 +65,8 @@ clock, often UTC, so convert the user's local time first and check the `Since:` 
    all services. It lists what happened to that request in order of time. The cause is often a line of another service.
 5. If the project's source is available, open the file and line that `caused at` or the error names.
 
-`show` returns the first matching lines, not the latest, and at most 200 of them. For a problem at a known time, pass `since` if
+`show` returns the first matching lines, not the latest, and at most 200 of them. If the pattern has more, the result ends with
+the value of `after` that returns the next ones. For a problem at a known time, pass `since` if
 `show` has it, and check that the timestamps fit. If the log covers many days, cut out the relevant part to a temporary file and
 summarize that.
 

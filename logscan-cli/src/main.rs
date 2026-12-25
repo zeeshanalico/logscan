@@ -6,9 +6,9 @@ use anyhow::{bail, Context, Result};
 use clap::error::ErrorKind as ArgsError;
 use clap::{CommandFactory, Parser, Subcommand};
 use logscan_core::{
-    compare, decode, examples, examples_since, normalize_id, parse, render_comparison,
-    render_request, render_text, summarize, summarize_logs, summarize_with_times, trace_request,
-    Config, Summary, SummaryOptions,
+    compare, decode, normalize_id, parse, render_comparison, render_request, render_text,
+    summarize, summarize_logs, summarize_with_times, trace_request, Config, ParsedLogs, SplitLogs,
+    Summary, SummaryOptions,
 };
 
 mod generate;
@@ -23,6 +23,8 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Leave out the names of several files in a suggested command if they are longer than this.
 const MAX_COMMAND_CHARS: usize = 200;
+/// How many lines of a pattern `show` prints if it is not told.
+const DEFAULT_SHOW_LINES: usize = 5;
 
 #[derive(Parser)]
 #[command(
@@ -87,11 +89,14 @@ enum Command {
         /// Pattern id, e.g. 3fa2c91b
         id: String,
         /// Number of example lines
-        #[arg(short = 'n', long, default_value_t = 5)]
+        #[arg(short = 'n', long, default_value_t = DEFAULT_SHOW_LINES)]
         count: usize,
         /// Show only lines since this time, written like for `diff`
         #[arg(long, value_name = "TIME")]
         since: Option<String>,
+        /// Go on after this place, which an earlier `show` printed: a line number, or file:line
+        #[arg(long, value_name = "PLACE")]
+        after: Option<String>,
         /// Must match the value used with `summarize` or `diff`
         #[arg(long, default_value_t = 0.5)]
         similarity: f64,
@@ -241,26 +246,41 @@ fn main() -> Result<()> {
             id,
             count,
             since,
+            after,
             similarity,
         } => {
+            // One line more than is shown tells whether the pattern has more.
             let config = Config {
-                max_examples: count,
+                max_examples: count.saturating_add(1),
+                examples_after: after.clone(),
                 ..config_with(similarity)?
             };
             let logs = input::open(&files)?;
             let id = normalize_id(&id);
-            let examples = match since {
-                Some(since) => examples_since(logs, &id, &since, &config)
-                    .with_context(|| format!("comparing {}", describe(&files)))?,
-                None => examples(logs, &id, &config)
-                    .with_context(|| format!("reading {}", describe(&files)))?,
+            let shown = match &since {
+                Some(since) => SplitLogs::read(logs, since, &config)
+                    .with_context(|| format!("comparing {}", describe(&files)))?
+                    .examples(&id, count),
+                None => ParsedLogs::read(logs, &config)
+                    .with_context(|| format!("reading {}", describe(&files)))?
+                    .examples(&id, count),
             };
-            let Some(examples) = examples else {
+            let Some(shown) = shown else {
                 bail!(
                     "no pattern with id {id}; run `logscan summarize` with the same files to list ids"
                 );
             };
-            print_out(&examples)?;
+            print_out(&shown.text)?;
+            // Not on stdout, where only the lines are, for the program that they are piped to.
+            if shown.lines == 0 && after.is_some() {
+                eprintln!("The pattern has no lines after that place.");
+            }
+            if let Some(next) = shown.next {
+                eprintln!(
+                    "{}",
+                    more_lines(&files, &id, count, since.as_deref(), &next)
+                );
+            }
         }
         Command::Trace {
             files,
@@ -324,6 +344,29 @@ fn missing_id() -> Option<String> {
     Some(format!(
         "error: {problem}\n\n{usage}\n\nFor more information, try '--help'.\n"
     ))
+}
+
+/// How to see the lines of a pattern after those that were shown.
+fn more_lines(
+    files: &[PathBuf],
+    id: &str,
+    count: usize,
+    since: Option<&str>,
+    next: &str,
+) -> String {
+    let next = quote::for_shell(next);
+    // It has ended by now.
+    if files.iter().any(|file| file.as_os_str() == "-") {
+        return format!("More lines: save the log to a file, then add --after {next}");
+    }
+    let mut command = format!("logscan show {} {id}", in_command(files));
+    if count != DEFAULT_SHOW_LINES {
+        command.push_str(&format!(" -n {count}"));
+    }
+    if let Some(since) = since {
+        command.push_str(&format!(" --since {}", quote::for_shell(since)));
+    }
+    format!("More lines: {command} --after {next}")
 }
 
 /// The command that shows the lines of a pattern in these logs.
