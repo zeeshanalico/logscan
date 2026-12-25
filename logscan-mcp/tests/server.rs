@@ -1,6 +1,8 @@
 //! Starts the real `logscan-mcp` binary and talks to it with an MCP client.
 
 use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
@@ -51,7 +53,7 @@ async fn lists_all_tools() {
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     names.sort();
-    assert_eq!(names, ["diff", "show", "summarize", "trace"]);
+    assert_eq!(names, ["diff", "show", "summarize", "trace", "watch"]);
     client.cancel().await.unwrap();
 }
 
@@ -401,4 +403,134 @@ fn the_server_ends_with_its_client_even_while_it_parses() {
         waited < Duration::from_secs(12),
         "still running {waited:?} after its client went away"
     );
+}
+
+fn append(path: &Path, text: &str) {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+}
+
+#[tokio::test]
+async fn watch_returns_what_is_new_since_the_last_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("app.log");
+    append(&log, "INFO started\nERROR job 1 failed\n");
+    let client = connect().await;
+    let args = json!({ "files": &log });
+
+    let result = call(&client, "watch", args.clone()).await;
+    let start = "Started watching 1 file with 2 lines.";
+    assert!(text(&result).starts_with(start), "{}", text(&result));
+
+    // An error that was written just before the call must not be missed.
+    append(
+        &log,
+        "ERROR job 2 failed\nERROR disk full\nERROR disk full\n",
+    );
+    let result = call(&client, "watch", args.clone()).await;
+    let new = "3 lines were added.\n\nNew kinds of errors:\nline 4  !! ERROR disk full\n      2x, last at line 5\n";
+    assert!(text(&result).ends_with(new), "{}", text(&result));
+
+    let result = call(&client, "watch", args.clone()).await;
+    let none = "no lines were added.\nNo new kinds of errors.\n";
+    assert!(text(&result).ends_with(none), "{}", text(&result));
+
+    // It was not fixed, also not after log rotation.
+    std::fs::rename(&log, dir.path().join("app.log.1")).unwrap();
+    append(&log, "INFO started\nERROR disk full\n");
+    let result = call(&client, "watch", args.clone()).await;
+    let again = "No new kinds of errors.\n\n\
+        Reported before, and written again since the last check:\n\
+        line 4  !! ERROR disk full\n      again 1x, last at line 2\n";
+    assert!(text(&result).ends_with(again), "{}", text(&result));
+    assert!(text(&result).contains("was replaced or emptied"));
+
+    // Other options are another watch, for which nothing is new.
+    let args = json!({ "files": &log, "all": true, "json": true });
+    let result = call(&client, "watch", args.clone()).await;
+    let first: Value = serde_json::from_str(text(&result)).unwrap();
+    assert_eq!(first["started"], true);
+    append(&log, "INFO bye\n");
+    let result = call(&client, "watch", args).await;
+    let second: Value = serde_json::from_str(text(&result)).unwrap();
+    assert_eq!(second["started"], false);
+    assert_eq!(second["lines_added"], 1);
+    assert_eq!(second["new"][0]["example"], "INFO bye");
+    assert_eq!(second["new"][0]["count"], 1);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn watch_waits_for_an_error_in_any_log_of_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let [api, web] = ["api.log", "web.log"].map(|name| dir.path().join(name));
+    append(&api, "INFO started\n");
+    let client = connect().await;
+    let args = json!({ "files": dir.path(), "wait": 40 });
+    call(&client, "watch", json!({ "files": dir.path() })).await;
+
+    let called = Instant::now();
+    let write = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        append(&web, "ERROR no route to db\n");
+    };
+    let (result, ()) = tokio::join!(call(&client, "watch", args), write);
+    assert!(called.elapsed() < Duration::from_secs(20));
+    let text_result = text(&result);
+    assert!(text_result.contains("New log: "), "{text_result}");
+    assert!(text_result.contains("web.log line 1  !! ERROR no route to db"));
+
+    // The same error in another log is not new.
+    append(&api, "ERROR no route to db\n");
+    let result = call(&client, "watch", json!({ "files": dir.path() })).await;
+    let text_result = text(&result);
+    assert!(text_result.contains("No new kinds"), "{text_result}");
+    let last = format!("again 1x, last at line 2 of {}\n", api.display());
+    assert!(text_result.ends_with(&last), "{text_result}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn watch_keeps_what_does_not_fit_for_the_next_call() {
+    let log = NamedTempFile::new().unwrap();
+    let client = connect().await;
+    let args = json!({ "files": log.path(), "max_tokens": 1 });
+    call(&client, "watch", args.clone()).await;
+    append(log.path(), "WARN queue is long\nERROR disk full\n");
+
+    let result = call(&client, "watch", args.clone()).await;
+    assert!(text(&result).contains("ERROR disk full"));
+    assert!(text(&result).contains("1 more did not fit"));
+    assert!(!text(&result).contains("WARN"));
+    let result = call(&client, "watch", args).await;
+    assert!(text(&result).contains("WARN queue is long"));
+    assert!(!text(&result).contains("did not fit"));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn too_many_watches_end_the_oldest_but_a_wrong_path_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = connect().await;
+    let watch = |name: &str| {
+        let args = json!({ "files": dir.path().join(name) });
+        let client = &client;
+        async move { text(&call(client, "watch", args).await).to_string() }
+    };
+    for name in ["a.log", "b.log", "c.log", "d.log"] {
+        append(&dir.path().join(name), "INFO started\n");
+    }
+    for name in ["a.log", "b.log", "c.log"] {
+        assert!(!watch(name).await.contains("Ended the watch"));
+    }
+    assert!(watch("missing.log").await.contains("missing.log"));
+    assert!(watch("a.log").await.starts_with("Since the last check"));
+    assert!(watch("d.log").await.contains("Ended the watch"));
+    assert!(watch("a.log").await.starts_with("Since the last check"));
+    assert!(watch("b.log").await.starts_with("Started"));
+    client.cancel().await.unwrap();
 }
