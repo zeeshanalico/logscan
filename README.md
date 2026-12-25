@@ -227,6 +227,9 @@ level and message, whatever the spacing or field order:
 - **An error word must start a word**, so `failover` is not one, and neither is a count of zero such as
   `errors=0`. Levels such as `ERR`, `CRIT` and `SEVERE` count too ([`summary.rs`](logscan-core/src/summary.rs)).
 
+- **The server keeps the patterns, not the log.** After `summarize` or `diff`, a `show` of the same files
+  answers without reading them again, unless a file's size or time of change is different
+  ([`cache.rs`](logscan-mcp/src/cache.rs)).
 - **The log is read more than once** instead of being kept in memory: first a sample of its lines to find
   the header they share, then the lines themselves. `diff` and `--times` also need to know when the log
   starts and ends before they can count. Piped input over 64 MB goes to a temporary file, so that it

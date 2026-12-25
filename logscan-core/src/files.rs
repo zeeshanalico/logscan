@@ -139,6 +139,12 @@ impl<'a> Logs<'a> {
         Ok(())
     }
 
+    /// The real paths of all files that were added by path, and of those found in folders, also
+    /// the ones that were left out. In no order.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.seen.iter().map(PathBuf::as_path)
+    }
+
     /// Add a log that is not a file, such as standard input. It may be gzip.
     pub fn add_reader(
         &mut self,

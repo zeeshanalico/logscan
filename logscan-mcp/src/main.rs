@@ -2,14 +2,16 @@
 //!
 //! Stdout carries the protocol, so nothing else may be printed there.
 
+mod cache;
 mod watch;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use logscan_core::{
-    compare, examples, examples_since, normalize_id, render_comparison, render_request,
-    render_text, summarize_logs, summarize_with_times, trace_request, Config, Logs, SummaryOptions,
+    normalize_id, render_comparison, render_request, render_text, summarize_with_times,
+    trace_request, Config, Logs, SummaryOptions,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -18,6 +20,8 @@ use rmcp::{
     tool, tool_handler, tool_router, transport::stdio, RoleServer, ServerHandler, ServiceExt,
 };
 use schemars::JsonSchema;
+
+use crate::cache::{Cache, SHOW_LINES};
 use serde::{Deserialize, Deserializer};
 use watch::{Request, Watches};
 
@@ -189,6 +193,8 @@ fn default_count() -> usize {
 #[derive(Default)]
 struct LogscanServer {
     watches: Watches,
+    /// What `summarize`, `diff` and `show` read last, so that the next of them is fast.
+    cache: Arc<Cache>,
 }
 
 #[tool_router]
@@ -210,7 +216,8 @@ impl LogscanServer {
         &self,
         Parameters(args): Parameters<SummarizeArgs>,
     ) -> Result<String, String> {
-        run_blocking(move || run_summarize(&args)).await
+        let cache = self.cache.clone();
+        run_blocking(move || run_summarize(&cache, &args)).await
     }
 
     #[tool(
@@ -226,7 +233,8 @@ impl LogscanServer {
         )
     )]
     async fn diff(&self, Parameters(args): Parameters<DiffArgs>) -> Result<String, String> {
-        run_blocking(move || run_diff(&args)).await
+        let cache = self.cache.clone();
+        run_blocking(move || run_diff(&cache, &args)).await
     }
 
     #[tool(
@@ -241,7 +249,8 @@ impl LogscanServer {
         )
     )]
     async fn show(&self, Parameters(args): Parameters<ShowArgs>) -> Result<String, String> {
-        run_blocking(move || run_show(&args)).await
+        let cache = self.cache.clone();
+        run_blocking(move || run_show(&cache, &args)).await
     }
 
     #[tool(
@@ -356,7 +365,7 @@ async fn run_blocking(
         .map_err(|e| format!("{e:#}"))
 }
 
-fn run_summarize(args: &SummarizeArgs) -> Result<String> {
+fn run_summarize(cache: &Cache, args: &SummarizeArgs) -> Result<String> {
     let config = config_with(args.similarity)?;
     let logs = open_logs(&args.files)?;
     let opts = SummaryOptions {
@@ -367,7 +376,8 @@ fn run_summarize(args: &SummarizeArgs) -> Result<String> {
     let summary = if args.times {
         summarize_with_times(logs, &config, &opts).with_context(reading)?
     } else {
-        summarize_logs(logs, &config, &opts).with_context(reading)?
+        let parsed = cache.whole(&args.files, logs, &config, SHOW_LINES);
+        parsed.with_context(reading)?.summarize(&opts)
     };
     if args.json {
         return Ok(serde_json::to_string_pretty(&summary)?);
@@ -379,15 +389,17 @@ fn run_summarize(args: &SummarizeArgs) -> Result<String> {
     ))
 }
 
-fn run_diff(args: &DiffArgs) -> Result<String> {
+fn run_diff(cache: &Cache, args: &DiffArgs) -> Result<String> {
     let config = config_with(args.similarity)?;
     let logs = open_logs(&args.files)?;
     let opts = SummaryOptions {
         max_tokens: args.max_tokens,
         ..Default::default()
     };
-    let comparison = compare(logs, &args.since, &config, &opts)
-        .with_context(|| format!("comparing {}", describe(&args.files)))?;
+    let comparison = cache
+        .split(&args.files, logs, &args.since, &config, SHOW_LINES)
+        .with_context(|| format!("comparing {}", describe(&args.files)))?
+        .compare(&opts);
     if args.json {
         return Ok(serde_json::to_string_pretty(&comparison)?);
     }
@@ -398,18 +410,20 @@ fn run_diff(args: &DiffArgs) -> Result<String> {
     ))
 }
 
-fn run_show(args: &ShowArgs) -> Result<String> {
-    let config = Config {
-        max_examples: args.count.min(MAX_SHOW_LINES),
-        ..config_with(args.similarity)?
-    };
+fn run_show(cache: &Cache, args: &ShowArgs) -> Result<String> {
+    let config = config_with(args.similarity)?;
+    let count = args.count.min(MAX_SHOW_LINES);
     let logs = open_logs(&args.files)?;
     let id = normalize_id(&args.id);
     let examples = match &args.since {
-        Some(since) => examples_since(logs, &id, since, &config)
-            .with_context(|| format!("comparing {}", describe(&args.files)))?,
-        None => examples(logs, &id, &config)
-            .with_context(|| format!("reading {}", describe(&args.files)))?,
+        Some(since) => cache
+            .split(&args.files, logs, since, &config, count)
+            .with_context(|| format!("comparing {}", describe(&args.files)))?
+            .examples(&id, count),
+        None => cache
+            .whole(&args.files, logs, &config, count)
+            .with_context(|| format!("reading {}", describe(&args.files)))?
+            .examples(&id, count),
     };
     let mut examples = examples.with_context(|| {
         format!("no pattern with id {id}; call `summarize` with the same files to list ids")
