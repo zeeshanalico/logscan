@@ -29,10 +29,18 @@
 //! the thread `[IPC Server handler 19 on 62270]`, is one token, so that its number of words
 //! doesn't move the message behind it.
 //!
+//! A line without any space that has two or more `,`, `;` or `|` is a row of fields, as in a CSV
+//! file: `10:00:01,INFO,bob,login`. Each field is a token, with the delimiter after it. As one
+//! token, every row with another name would be a pattern of its own.
+//!
+//! Colour codes for terminals, such as `ESC[32m`, are left out first, so that they can't stick
+//! to a level or a number.
+//!
 //! Tokens without digits are returned borrowed (no allocation), which is the
 //! common case and keeps this hot path cheap.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 
 pub const NUM: &str = "<NUM>";
 pub const IP: &str = "<IP>";
@@ -42,15 +50,67 @@ pub const ID: &str = "<ID>";
 pub const DAY: &str = "<DAY>";
 pub const MONTH: &str = "<MONTH>";
 
+/// What can be between the fields of a row without spaces, in order of preference,
+const DELIMITERS: [char; 3] = [',', ';', '|'];
+/// if there are at least this many. `8080,8443` is more likely a list.
+const MIN_DELIMITERS: usize = 2;
+
 /// A bracketed group must open within this many tokens from the start of the line ...
 const GROUP_START: usize = 6;
 /// ... and have at most this many words.
 const GROUP_WORDS: usize = 8;
 
-/// Split a line on whitespace and mask every token.
+const ESCAPE: u8 = 0x1b;
+
+/// Leave out the escape sequences that terminals read as colours and cursor movements, such as
+/// `ESC[32m`. They would stick to the words next to them, and hide a level such as `INFO`.
+pub(crate) fn strip_colours(line: &str) -> Cow<'_, str> {
+    let Some(first) = memchr::memchr(ESCAPE, line.as_bytes()) else {
+        return Cow::Borrowed(line); // the usual case
+    };
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    let mut at = Some(first);
+    while let Some(i) = at {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let len = escape_len(rest.as_bytes()).unwrap_or_else(|| {
+            out.push(char::from(ESCAPE)); // something else, so keep it
+            1
+        });
+        rest = &rest[len..];
+        at = memchr::memchr(ESCAPE, rest.as_bytes());
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// The length of the control sequence that the bytes start with: `ESC [`, parameters such as
+/// `1;31`, and a final byte such as `m`.
+fn escape_len(bytes: &[u8]) -> Option<usize> {
+    if bytes.get(1) != Some(&b'[') {
+        return None;
+    }
+    let parameters = bytes[2..].iter().take_while(|b| (0x20..=0x3f).contains(*b));
+    let end = 2 + parameters.count();
+    (0x40..=0x7e).contains(bytes.get(end)?).then_some(end + 1)
+}
+
+/// Split a line on whitespace and mask every token. Colour codes are left out.
 pub fn tokenize(line: &str) -> Vec<Cow<'_, str>> {
+    match strip_colours(line) {
+        Cow::Borrowed(line) => tokenize_plain(line),
+        Cow::Owned(line) => {
+            let own = |token: Cow<str>| Cow::Owned(token.into_owned());
+            tokenize_plain(&line).into_iter().map(own).collect()
+        }
+    }
+}
+
+/// Like [`tokenize`], for a line without colour codes.
+pub(crate) fn tokenize_plain(line: &str) -> Vec<Cow<'_, str>> {
     let mut out: Vec<Cow<'_, str>> = Vec::with_capacity(16);
-    let mut words = line.split_whitespace().peekable();
+    let mut words = Words::of(line).peekable();
     let mut previous = "";
     // Where an unfinished group starts in `out`, and how many brackets are open.
     let mut group: Option<(usize, i32)> = None;
@@ -77,6 +137,44 @@ pub fn tokenize(line: &str) -> Vec<Cow<'_, str>> {
         }
     }
     out
+}
+
+/// The words of a line. Those of a row without spaces, such as `10:00:01,INFO,bob,login`, are
+/// its fields, each with the delimiter after it.
+enum Words<'a> {
+    Spaced(std::str::SplitWhitespace<'a>),
+    Delimited(std::str::SplitInclusive<'a, char>),
+}
+
+impl<'a> Words<'a> {
+    fn of(line: &'a str) -> Self {
+        let row = line.trim();
+        // Cheap check first: nearly every line has a space near its start.
+        if row.bytes().any(|b| b == b' ' || b == b'\t') || row.contains(char::is_whitespace) {
+            return Words::Spaced(line.split_whitespace());
+        }
+        let count = |delimiter: char| row.bytes().filter(|b| char::from(*b) == delimiter).count();
+        // The first of the most frequent ones.
+        let delimiter = DELIMITERS
+            .iter()
+            .copied()
+            .max_by_key(|d| (count(*d), Reverse(*d)));
+        match delimiter.filter(|d| count(*d) >= MIN_DELIMITERS) {
+            Some(delimiter) => Words::Delimited(row.split_inclusive(delimiter)),
+            None => Words::Spaced(line.split_whitespace()),
+        }
+    }
+}
+
+impl<'a> Iterator for Words<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        match self {
+            Words::Spaced(words) => words.next(),
+            Words::Delimited(fields) => fields.next(),
+        }
+    }
 }
 
 fn bracket(b: u8) -> i32 {
@@ -369,6 +467,47 @@ mod tests {
             ),
             ("May fail on Sun hardware", "May fail on Sun hardware"),
             ("Marked 7 rows", "Marked <NUM> rows"),
+        ] {
+            assert_eq!(masked(line), expected);
+        }
+    }
+
+    #[test]
+    fn colour_codes_are_left_out() {
+        for (line, expected) in [
+            ("\x1b[32mINFO\x1b[0m job 7 done", "INFO job <NUM> done"),
+            ("\x1b[1;31mERROR\x1b[0m: disk full", "ERROR: disk full"),
+            ("\x1b[2K\x1b[38;5;208mWARN\x1b[m slow", "WARN slow"),
+            // Not a colour code, and cut off.
+            ("price [32m] \x1b", "price [<NUM>] \x1b"),
+        ] {
+            assert_eq!(masked(line), expected);
+        }
+        assert!(matches!(strip_colours("INFO up"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_line_without_spaces_is_split_at_its_delimiters() {
+        for (line, expected) in [
+            (
+                "2026-12-04T10:00:01,INFO,alice,login",
+                "<ID>:<NUM>:<NUM>, INFO, alice, login",
+            ),
+            (
+                "10:00:01;WARN;;disk 91%",
+                "<NUM>:<NUM>:<NUM>;WARN;;disk <NUM>",
+            ),
+            (
+                "  10:00:01;WARN;;disk;91%",
+                "<NUM>:<NUM>:<NUM>; WARN; ; disk; <NUM>",
+            ),
+            ("a|b,c|d", "a| b,c| d"),
+            // Too few fields to tell, or a list in a message.
+            ("8080,8443", "<NUM>,<NUM>"),
+            (
+                "ports 80,443,8080 are open",
+                "ports <NUM>,<NUM>,<NUM> are open",
+            ),
         ] {
             assert_eq!(masked(line), expected);
         }

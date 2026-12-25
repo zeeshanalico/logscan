@@ -332,7 +332,8 @@ impl FilePass {
         let mut ends = Vec::new();
         let mut searched = 0;
         loop {
-            for line_end in self.encoding.line_ends(&self.buffer, searched) {
+            let line_ends = (self.encoding).line_ends_of(&self.buffer, searched, self.at_end);
+            for line_end in line_ends {
                 end = line_end;
                 lines += 1;
                 ends.push(line_end);
@@ -353,8 +354,9 @@ impl FilePass {
                 end = self.buffer.len();
                 break;
             }
-            // The last two bytes could be the first part of a line break.
-            searched = self.buffer.len().saturating_sub(2).max(end);
+            // The last bytes could be the first part of a line break, or a carriage return
+            // before a line feed that was not read yet.
+            searched = self.buffer.len().saturating_sub(4).max(end);
             self.fill(input)?;
         }
         if end == 0 {
@@ -451,6 +453,27 @@ mod tests {
                 }
                 assert_eq!(lines, whole.lines().count());
             }
+        }
+    }
+
+    #[test]
+    fn lines_that_end_with_a_carriage_return_are_separate() {
+        let text = "INFO up\rERROR disk full\rINFO bye\r";
+        let without_bom = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for bytes in [
+            text.as_bytes().to_vec(),
+            utf16(text, u16::to_be_bytes),
+            without_bom,
+        ] {
+            let parts = read(&mut Blocks::new(Cursor::new(bytes), 1)).unwrap();
+            let lines: Vec<(usize, &str)> = parts
+                .iter()
+                .map(|(n, text)| (*n, text.trim_end()))
+                .collect();
+            assert_eq!(
+                lines,
+                [(0, "INFO up"), (1, "ERROR disk full"), (2, "INFO bye")]
+            );
         }
     }
 

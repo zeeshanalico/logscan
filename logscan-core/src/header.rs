@@ -22,6 +22,11 @@
 //! A line skips as much of the header as it has. In a log where most lines are `INFO` and a few
 //! are something else than a level, those still skip the timestamp before it.
 //!
+//! The first words after the header are part of Drain's bucket key, unless they turn out to be
+//! values such as user names: there are many different ones, or the same message follows several
+//! of them. That is also found out for logs without a header and for JSON lines, whose first
+//! token is the level.
+//!
 //! Files that are analyzed together may have different headers. [`Formats`] finds out which files
 //! share one, so that their lines can share patterns.
 
@@ -49,6 +54,9 @@ const SOURCE_CODE: &[&str] = &[
     "c", "cc", "cpp", "cs", "go", "h", "hpp", "java", "js", "kt", "php", "py", "rb", "rs", "scala",
     "swift", "ts",
 ];
+
+/// More different words than this in one place are more likely values, such as user names.
+const MIN_NAMES: usize = 10;
 
 /// How many tokens after a field its level may follow.
 const LEVEL_DISTANCE: usize = 3;
@@ -114,33 +122,38 @@ pub(crate) struct Header {
 impl Header {
     /// Find the header of a log. `depth` is `Config::prefix_depth`.
     pub fn detect(sample: &Sample, depth: usize) -> Self {
-        let lines = text_lines(sample);
-        Header::new(columns(&lines), &lines, depth)
+        let lines = Lines::of(sample);
+        Header::new(columns(&lines.text), &lines, depth)
     }
 
-    fn new(columns: Vec<Column>, sample: &[Tokens], depth: usize) -> Self {
+    fn new(columns: Vec<Column>, sample: &Lines, depth: usize) -> Self {
         let mut header = Header {
             columns,
             variable: HashSet::new(),
         };
-        if header.columns.is_empty() {
-            return header;
-        }
+        // In a log with a header, the lines without it are mostly parts of other lines, and say
+        // nothing about messages. JSON lines never have it: their first token is the level.
+        let has_header = !header.columns.is_empty();
+        let text = sample.text.iter().map(|line| (line, has_header));
+        let json = sample.json.iter().map(|line| (line, false));
         for d in 0..depth {
-            let mut next_words: HashMap<u64, (usize, HashSet<&str>)> = HashMap::new();
-            for line in sample {
+            let mut next_words: HashMap<u64, NextWords> = HashMap::new();
+            for (line, needs_header) in text.clone().chain(json.clone()) {
                 let skip = header.skip(line);
-                let Some(word) = line.get(skip + d).filter(|_| skip > 0) else {
+                let Some(word) = line.get(skip + d).filter(|_| skip > 0 || !needs_header) else {
                     continue;
                 };
-                let (count, words) = next_words.entry(header.path(line, skip, d)).or_default();
-                *count += 1;
-                words.insert(word);
+                let next = next_words.entry(header.path(line, skip, d)).or_default();
+                next.lines += 1;
+                next.words.insert(word);
+                let after = next.after.entry(&line[skip + d + 1..]).or_default();
+                after.0 += 1;
+                after.1.insert(word);
             }
             header.variable.extend(
                 next_words
                     .into_iter()
-                    .filter(|(_, (count, words))| words.len() > (count / 8).clamp(10, 100))
+                    .filter(|(_, next)| next.is_variable())
                     .map(|(path, _)| path),
             );
         }
@@ -197,6 +210,29 @@ impl Header {
     }
 }
 
+/// The words that follow one bucket path in the sample.
+#[derive(Default)]
+struct NextWords<'a> {
+    lines: usize,
+    words: HashSet<&'a str>,
+    /// The rest of the line -> how many lines have it, and the words it follows.
+    after: HashMap<&'a [Cow<'a, str>], (usize, HashSet<&'a str>)>,
+}
+
+impl NextWords<'_> {
+    /// Are these values, such as user names, and not words of the message? Either there are
+    /// many of them, or most lines say the same after several of them, as in
+    /// `bob logged in from web` and `eve logged in from web`.
+    fn is_variable(&self) -> bool {
+        let named = self
+            .after
+            .values()
+            .filter(|(_, words)| words.len() > MIN_NAMES);
+        let named: usize = named.map(|(lines, _)| lines).sum();
+        self.words.len() > (self.lines / 8).clamp(MIN_NAMES, 100) || named * 2 > self.lines
+    }
+}
+
 /// The headers of files that are analyzed together.
 pub(crate) struct Formats {
     pub headers: Vec<Arc<Header>>,
@@ -206,19 +242,19 @@ pub(crate) struct Formats {
 
 impl Formats {
     pub fn detect(samples: &[Sample], depth: usize) -> Self {
-        let lines: Vec<Vec<Tokens>> = samples.iter().map(text_lines).collect();
-        let mut own: Vec<Vec<Column>> = lines.iter().map(|lines| columns(lines)).collect();
+        let mut lines: Vec<Lines> = samples.iter().map(Lines::of).collect();
+        let mut own: Vec<Vec<Column>> = lines.iter().map(|l| columns(&l.text)).collect();
         // A log whose messages all look alike shows little or nothing of its header, so start
         // with those that show the most.
         let mut order: Vec<usize> = (0..samples.len()).collect();
-        order.sort_by_key(|&file| Reverse((own[file].len(), lines[file].len())));
+        order.sort_by_key(|&file| Reverse((own[file].len(), lines[file].text.len())));
 
-        let mut formats: Vec<(Vec<Column>, Vec<Tokens>)> = Vec::new();
+        let mut formats: Vec<(Vec<Column>, Lines)> = Vec::new();
         let mut of_file = vec![0; samples.len()];
         for file in order {
             let own = std::mem::take(&mut own[file]);
             let same = formats.iter().enumerate().find_map(|(i, (columns, _))| {
-                let columns = if own.len() < columns.len() && fits(columns, &lines[file]) {
+                let columns = if own.len() < columns.len() && fits(columns, &lines[file].text) {
                     columns.clone()
                 } else {
                     combine(columns, &own)?
@@ -231,11 +267,13 @@ impl Formats {
                     i
                 }
                 None => {
-                    formats.push((own, Vec::new()));
+                    formats.push((own, Lines::default()));
                     formats.len() - 1
                 }
             };
-            formats[format].1.extend(lines[file].iter().cloned());
+            let Lines { text, json } = std::mem::take(&mut lines[file]);
+            formats[format].1.text.extend(text);
+            formats[format].1.json.extend(json);
             of_file[file] = format;
         }
         let headers = formats
@@ -276,16 +314,29 @@ fn combine(a: &[Column], b: &[Column]) -> Option<Vec<Column>> {
     columns.collect()
 }
 
-/// The tokens of the lines that can have a header. JSON lines are left out, because they are
-/// already reduced to their level and message. So are most lines of a stack trace, because it is
+/// The tokens of the lines of a sample. Most lines of a stack trace are left out, because it is
 /// reduced to its first lines.
-fn text_lines(sample: &Sample) -> Vec<Tokens<'_>> {
-    sample
-        .lines()
-        .filter(|line| !trace::is_part(line) && tokenize_json(line).is_none())
-        .map(tokenize)
-        .filter(|tokens| !tokens.is_empty())
-        .collect()
+#[derive(Default)]
+struct Lines<'a> {
+    /// The lines that can have a header.
+    text: Vec<Tokens<'a>>,
+    /// JSON lines can't, because they are already reduced to their level and message.
+    json: Vec<Tokens<'static>>,
+}
+
+impl<'a> Lines<'a> {
+    fn of(sample: &'a Sample) -> Self {
+        let mut lines = Lines::default();
+        for line in sample.lines().filter(|line| !trace::is_part(line)) {
+            match tokenize_json(line) {
+                Some(tokens) => lines.json.push(tokens),
+                None => lines.text.push(tokenize(line)),
+            }
+        }
+        lines.text.retain(|tokens| !tokens.is_empty());
+        lines.json.retain(|tokens| !tokens.is_empty());
+        lines
+    }
 }
 
 pub(crate) fn is_level(token: &str) -> bool {
