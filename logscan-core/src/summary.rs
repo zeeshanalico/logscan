@@ -52,6 +52,10 @@ const ERROR_WORDS: &[&str] = &[
     "abort",
 ];
 
+/// Names of levels that mean an error but have none of `ERROR_WORDS`. Only in capitals and on
+/// their own, because `alert` and `err` are also on healthy lines.
+const ERROR_LEVELS: &[&str] = &["ERR", "CRIT", "SEVERE", "EMERG", "ALERT"];
+
 /// Kept apart from other lines, but not flagged as an error.
 const WARNING_WORD: &str = "warn";
 
@@ -148,32 +152,49 @@ pub(crate) fn looks_like_trouble(text: &str) -> bool {
     })
 }
 
-/// `PREFIX[n][b]` has bit i set if byte n of word i is the letter `b`, in either case. Bit 15
-/// stands for `WARNING_WORD`.
-const PREFIX: [[u16; 256]; 3] = {
+/// `PREFIX[n][b]` has bit i set if byte n of word i is the letter `b`, in either case. The words
+/// are `ERROR_WORDS`, then `ERROR_LEVELS`, then `WARNING_WORD`.
+const PREFIX: [[u32; 256]; 3] = {
     let mut table = [[0; 256]; 3];
     let mut i = 0;
-    while i <= ERROR_WORDS.len() {
-        let (word, bit) = if i < ERROR_WORDS.len() {
-            (ERROR_WORDS[i].as_bytes(), 1 << i)
+    while i <= WARNING_BIT {
+        let word = if i < ERROR_WORDS.len() {
+            ERROR_WORDS[i]
+        } else if i < WARNING_BIT {
+            ERROR_LEVELS[i - ERROR_WORDS.len()]
         } else {
-            (WARNING_WORD.as_bytes(), 1 << 15)
-        };
+            WARNING_WORD
+        }
+        .as_bytes();
         let mut n = 0;
         while n < 3 {
-            table[n][word[n] as usize] |= bit;
-            table[n][word[n].to_ascii_uppercase() as usize] |= bit;
+            table[n][word[n].to_ascii_lowercase() as usize] |= 1 << i;
+            table[n][word[n].to_ascii_uppercase() as usize] |= 1 << i;
             n += 1;
         }
         i += 1;
     }
+    // `E/Tag` and `F/Tag`, the errors of Android.
+    table[0][b'E' as usize] |= ANDROID;
+    table[0][b'F' as usize] |= ANDROID;
+    table[1][b'/' as usize] |= ANDROID;
+    let mut b = 0;
+    while b < 256 {
+        if (b as u8).is_ascii_alphanumeric() {
+            table[2][b] |= ANDROID;
+        }
+        b += 1;
+    }
     table
 };
+
+const WARNING_BIT: usize = ERROR_WORDS.len() + ERROR_LEVELS.len();
+const ANDROID: u32 = 1 << (WARNING_BIT + 1);
 
 /// What a line's words say about how bad it is.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Severity {
-    /// It contains one of `ERROR_WORDS`, in any case.
+    /// It has one of `ERROR_WORDS` or `ERROR_LEVELS`, see [`is_error_at`].
     pub flagged: bool,
     /// It contains `WARNING_WORD`, in any case.
     pub warning: bool,
@@ -182,27 +203,115 @@ pub(crate) struct Severity {
 impl Severity {
     /// This runs on every line, so it looks up three letters at a time before comparing words.
     pub fn of(text: &str) -> Self {
-        static TABLE: [[u16; 256]; 3] = PREFIX;
+        static TABLE: [[u32; 256]; 3] = PREFIX;
         let bytes = text.as_bytes();
-        let has = |i: usize, word: &str| {
-            bytes[i..]
-                .get(..word.len())
-                .is_some_and(|b| b.eq_ignore_ascii_case(word.as_bytes()))
-        };
         let mut found = Severity::default();
         for (i, w) in bytes.windows(3).enumerate() {
             let words = TABLE[0][w[0] as usize] & TABLE[1][w[1] as usize] & TABLE[2][w[2] as usize];
             if words == 0 {
                 continue;
             }
-            found.warning |= has(i, WARNING_WORD);
-            found.flagged = found.flagged || ERROR_WORDS.iter().any(|word| has(i, word));
+            found.warning |= has_word(bytes, i, WARNING_WORD);
+            found.flagged = found.flagged || is_error_at(bytes, i, words);
         }
         found
     }
 }
 
-/// Does the text contain one of `ERROR_WORDS`, in any case?
+/// Is the word here, in any case?
+fn has_word(bytes: &[u8], i: usize, word: &str) -> bool {
+    bytes[i..]
+        .get(..word.len())
+        .is_some_and(|b| b.eq_ignore_ascii_case(word.as_bytes()))
+}
+
+/// Does something at `i` say that the line is an error? `words` are the bits of `PREFIX` there.
+///
+/// - One of `ERROR_WORDS`, in any case, at the start of a word. A capital starts a word too, so
+///   `IOException` and `ECONNREFUSED` count, but `nonfatal` doesn't. Neither do `failover`, a
+///   count of none (`0 errors`, `errors=0`, `no error`) or a setting (`timeout=30s`).
+/// - One of `ERROR_LEVELS`, in capitals and on its own.
+/// - `E/` or `F/` before the tag of an Android line.
+fn is_error_at(bytes: &[u8], i: usize, words: u32) -> bool {
+    let before = &bytes[..i];
+    let is_alphanumeric = |b: Option<&u8>| b.is_some_and(u8::is_ascii_alphanumeric);
+    if words & ANDROID != 0 && before.last().is_none_or(u8::is_ascii_whitespace) {
+        return true;
+    }
+    let is_level = |(n, level): (usize, &&str)| {
+        words & (1 << (ERROR_WORDS.len() + n)) != 0
+            && bytes[i..].starts_with(level.as_bytes())
+            && !is_alphanumeric(before.last())
+            && !is_alphanumeric(bytes.get(i + level.len()))
+    };
+    if ERROR_LEVELS.iter().enumerate().any(is_level) {
+        return true;
+    }
+    ERROR_WORDS.iter().enumerate().any(|(n, word)| {
+        if words & (1 << n) == 0 || !has_word(bytes, i, word) {
+            return false;
+        }
+        let after = &bytes[i + word.len()..];
+        let small = bytes[i].is_ascii_lowercase();
+        let inside_a_word = small && before.last().is_some_and(u8::is_ascii_alphabetic);
+        let is_none = small && follows_none(before);
+        !(inside_a_word
+            || is_none
+            || *word == "fail" && is_failover(after)
+            || names_a_value(word, after))
+    })
+}
+
+/// A number that a template shows instead of the lines' own. It may be 0.
+const ANY_NUMBER: &[u8] = b"<NUM>";
+
+/// Does this end with `0` or `no`, as in `0 errors` and `no error found`?
+fn follows_none(before: &[u8]) -> bool {
+    let before = before.trim_ascii_end();
+    [&b"0"[..], b"no", ANY_NUMBER].iter().any(|none| {
+        let Some(start) = before.len().checked_sub(none.len()) else {
+            return false;
+        };
+        // `10 errors` and `14:02:00 error` are not none.
+        before[start..].eq_ignore_ascii_case(none)
+            && before[..start]
+                .last()
+                .is_none_or(|b| b.is_ascii_whitespace() || b",;(".contains(b))
+    })
+}
+
+/// `failover`, `fail-safe` and `failback` are what a system does so that it doesn't fail.
+fn is_failover(after: &[u8]) -> bool {
+    let after = match after {
+        [b'-' | b'_', rest @ ..] => rest,
+        _ => after,
+    };
+    [&b"over"[..], b"safe", b"back"].iter().any(|end| {
+        after
+            .get(..end.len())
+            .is_some_and(|a| a.eq_ignore_ascii_case(end))
+    })
+}
+
+/// Is the word the name of a count of none, as in `errors=0` and `error_count=0`, or of a
+/// setting, as in `timeout=30s`?
+fn names_a_value(word: &str, after: &[u8]) -> bool {
+    let name = after
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_');
+    let Some(value) = after[name.count()..].strip_prefix(b"=") else {
+        return false;
+    };
+    let is_zero = match value {
+        [b'0', b'.', digit, ..] => !digit.is_ascii_digit(),
+        [b'0', next, ..] => !next.is_ascii_alphanumeric(),
+        _ => value == b"0",
+    };
+    let is_setting = word == "timeout" && value.first().is_some_and(u8::is_ascii_digit);
+    is_zero || is_setting || value.starts_with(ANY_NUMBER)
+}
+
+/// Does the text say that something is an error? See [`is_error_at`].
 pub(crate) fn looks_like_error(s: &str) -> bool {
     Severity::of(s).flagged
 }
@@ -463,7 +572,7 @@ fn summarize_blocks(
                 .map(|((_, timeline), t)| PatternTimes {
                     first: timeline.format(t.first),
                     last: timeline.format(t.last),
-                    counts: t.counts.clone(),
+                    counts: t.counts(),
                 }),
             ..to_pattern(c, total, names.as_ref())
         })
@@ -1174,6 +1283,78 @@ mod tests {
         assert!(both.flagged && both.warning);
         let none = Severity::of("INFO all good");
         assert!(!none.flagged && !none.warning);
+    }
+
+    #[test]
+    fn counts_of_zero_settings_and_other_words_are_not_errors() {
+        for text in [
+            "INFO job finished errors=0 failed=0 timeout=30s",
+            "INFO failover standby is healthy, no error found",
+            "sync finished, 0 errors, 0 failed",
+            "failover-controller heartbeat ok",
+            "INFO fail-safe mode is off, error_count=0",
+            "No errors. A nonfatal notice, onerror handler set",
+        ] {
+            assert!(!looks_like_error(text), "{text}");
+        }
+        for text in [
+            "sync finished, 3 errors",
+            "sync finished, 10 errors, 0 failed",
+            "INFO job finished errors=0 failed=2",
+            "INFO error_rate=0.5",
+            "failover failed",
+            "connect ECONNREFUSED 10.0.0.1:5432",
+            "java.io.IOException: closed",
+            "caught SocketTimeoutException",
+            "sql_error 1045",
+            "Error: 0 bytes read",
+            "query timeout",
+        ] {
+            assert!(looks_like_error(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn levels_without_an_error_word_are_errors() {
+        for text in [
+            "CRIT disk /dev/sda1 100% full",
+            "ERR db connection closed",
+            "2026-12-04 14:02:11 [ERR] db connection closed",
+            "SEVERE: node evicted",
+            "E/AndroidRuntime( 1234): process died",
+            "12-04 14:02:11.000 F/libc( 1234): signal 11",
+            "<EMERG> system is unusable",
+            "ALERT disk is full",
+        ] {
+            assert!(looks_like_error(text), "{text}");
+        }
+        for text in [
+            "alert rule evaluated, severe weather, err=nil",
+            "ERRNO 2, CRITERIA met, ALERTS sent",
+            "read /mnt/E/data, A/B test",
+        ] {
+            assert!(!looks_like_error(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn lines_with_a_count_of_zero_are_a_pattern_of_their_own() {
+        let mut text = String::new();
+        for i in 0..20 {
+            text += &format!(
+                "INFO sync {i} finished, {} errors, failed={}\n",
+                i % 2,
+                i % 2
+            );
+        }
+        let clusters = parse(&text, &Config::default());
+        let s = summarize(&clusters, &SummaryOptions::default());
+        let all: Vec<&Pattern> = s.frequent.iter().chain(&s.rare).collect();
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[0].template, all[1].template);
+        assert_ne!(all[0].id, all[1].id);
+        assert_ne!(all[0].flagged, all[1].flagged);
+        assert_eq!((all[0].count, all[1].count), (10, 10));
     }
 
     #[test]

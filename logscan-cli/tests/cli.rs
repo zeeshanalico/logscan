@@ -306,6 +306,124 @@ fn trace_follows_a_request_through_files() {
     assert!(error.contains("no line has the id \"ef56\""), "{error}");
 }
 
+/// Reading `/dev/zero` would never end, and all of it would be kept in a temporary file.
+#[cfg(unix)]
+#[test]
+fn a_device_is_not_read() {
+    for command in ["summarize", "watch"] {
+        let output = logscan()
+            .args([command, "/dev/null"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("/dev/null"), "{error}");
+        assert!(error.contains("this is a device"), "{error}");
+    }
+}
+
+#[test]
+fn stdin_can_be_given_only_once() {
+    for command in ["summarize", "watch"] {
+        let output = logscan()
+            .args([command, "-", "-"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("`-` more than once"), "{command}: {error}");
+    }
+}
+
+/// The id comes last, so a single argument is read as the id and it is the files that clap misses.
+#[test]
+fn a_missing_id_is_called_a_missing_id() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("app.log"), "INFO started\n").unwrap();
+    // The usage starts with the name of the program, which is `logscan.exe` on Windows.
+    for (args, message, usage) in [
+        (
+            ["show", "app.log"],
+            "error: the pattern id is missing after app.log\n",
+            " show [OPTIONS] <FILE>... <ID>\n",
+        ),
+        (
+            ["trace", "app.log"],
+            "error: the request id is missing after app.log\n",
+            " trace [OPTIONS] <FILE>... <ID>\n",
+        ),
+        (
+            ["show", "3fa2c91b"],
+            "error: no log file is given before the pattern id 3fa2c91b\n",
+            " show [OPTIONS] <FILE>... <ID>\n",
+        ),
+    ] {
+        let output = logscan().current_dir(&dir).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.starts_with(message), "{args:?}: {error}");
+        assert!(error.contains(usage), "{args:?}: {error}");
+    }
+}
+
+#[test]
+fn suggested_command_does_not_read_a_file_name_as_an_option() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("-x.log"), "INFO started\n").unwrap();
+    let output = logscan()
+        .current_dir(&dir)
+        .args(["summarize", "--", "-x.log"])
+        .output()
+        .unwrap();
+    let file = Path::new(".").join("-x.log");
+    let hint = format!("Drill down: logscan show {} <id>\n", file.display());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.ends_with(&hint), "{stdout}");
+
+    // The suggested command works.
+    let id = logscan_core::parse("INFO started\n", &Default::default())[0].id();
+    let output = logscan()
+        .current_dir(&dir)
+        .arg("show")
+        .arg(&file)
+        .arg(&id)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+}
+
+/// Stdin is gone when the summary is printed, so `logscan show - <id>` would read nothing.
+#[test]
+fn piped_input_is_not_suggested_for_drilling_down() {
+    for (args, hint) in [
+        (
+            &["summarize", "-"][..],
+            "Drill down: save the log to a file, then run: logscan show <file> <id>\n",
+        ),
+        (
+            &["diff", "-", "--since", "15:30"],
+            "Drill down: save the log to a file, then run: logscan show <file> <id> --since 15:30\n",
+        ),
+    ] {
+        let mut child = logscan()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(b"2026-12-04 15:00:00 INFO started\n2026-12-04 16:00:00 FATAL gone\n")
+            .unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.ends_with(hint), "{stdout}");
+    }
+}
+
 /// Runs `logscan watch` and gives the lines it prints, which must come within a few seconds.
 struct Watch {
     child: std::process::Child,
@@ -531,4 +649,23 @@ fn watch_reads_a_pipe_and_a_file_together() {
     file.write_all(b"FATAL gone\nFATAL lost\n").unwrap();
     let new: serde_json::Value = serde_json::from_str(&watch.next()).unwrap();
     assert_eq!((&new["file"], &new["line"]), (&"app.log".into(), &3.into()));
+}
+
+/// `copytruncate` of logrotate empties a log in place. By the time logscan looks again, the
+/// program may have written more to it than it had before.
+#[test]
+fn watch_notices_a_log_that_was_overwritten_by_a_longer_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.log");
+    let jobs = |n: usize| -> String { (0..n).map(|i| format!("INFO job {i} done\n")).collect() };
+    fs::write(&path, jobs(50)).unwrap();
+    let watch = Watch::start(logscan().arg("watch").arg(&path));
+    assert!(watch.next().starts_with("Read 50 lines."));
+
+    // Written over the old lines in one step, so the file is never shorter than it was.
+    let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.write_all(format!("ERROR disk full\n{}", jobs(200)).as_bytes())
+        .unwrap();
+    assert!(watch.next().starts_with("The log was replaced"));
+    assert_eq!(watch.next(), "line 1  !! ERROR disk full");
 }

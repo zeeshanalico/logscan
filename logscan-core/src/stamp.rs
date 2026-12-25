@@ -6,6 +6,7 @@
 //! | with a comma (log4j, Python)                       | `2026-12-04 14:02:11,123`         |
 //! | compact                                            | `20261204T140211Z`                |
 //! | two-digit year first (Spark)                       | `26/12/04 14:02:11`               |
+//! | two-digit year last                                | `04/12/26 14:02:11`               |
 //! | web server access logs, Tomcat                     | `04/Dec/2026:14:02:11 +0200`      |
 //! | `ctime`, Apache errors                             | `Fri Dec  4 14:02:11 2026`        |
 //! | `java.util.logging`                                | `Dec 04, 2026 2:02:11 PM`         |
@@ -17,6 +18,11 @@
 //!
 //! `12/04/2026` is left alone, because it can mean April or December. A time after a number is
 //! ignored for the same reason: that number may be a date that could not be read.
+//!
+//! In `04/12/26`, either end can be the year. The other lines of the log tell, so
+//! [`timeline`](crate::timeline) says which one it is. A line on its own is read with the year
+//! first, unless only the last number can be the year of a log (see [`FIRST_SHORT_YEAR`]). Then it
+//! is taken as day, month and year.
 
 use crate::json;
 
@@ -29,6 +35,9 @@ pub(crate) const DAY: i64 = 24 * HOUR;
 const MAX_WORDS: usize = 5;
 /// Stop looking for a timestamp after this many bytes.
 const MAX_BYTES: usize = 200;
+
+/// A year of two digits is at least this one. Spark, which writes the year first, is from 2010.
+const FIRST_SHORT_YEAR: i64 = 10;
 
 const MONTHS: [&[u8; 3]; 12] = [
     b"jan", b"feb", b"mar", b"apr", b"may", b"jun", b"jul", b"aug", b"sep", b"oct", b"nov", b"dec",
@@ -70,6 +79,13 @@ enum Format {
 
 /// Find the timestamp of a log line.
 pub(crate) fn find(line: &str) -> Option<(Stamp, Layout)> {
+    find_as(line, None)
+}
+
+/// Find the timestamp of a line of a log in which a date such as `04/12/26` is known to start
+/// with the day, or with the year. `None` if that is not known.
+pub(crate) fn find_as(line: &str, day_first: Option<bool>) -> Option<(Stamp, Layout)> {
+    let find_in_text = |text| find_in_text(text, day_first);
     let Some((prefix, time)) = json::time_field(line) else {
         return find_in_text(line);
     };
@@ -86,7 +102,7 @@ pub(crate) fn find(line: &str) -> Option<(Stamp, Layout)> {
     }
 }
 
-fn find_in_text(line: &str) -> Option<(Stamp, Layout)> {
+fn find_in_text(line: &str, day_first: Option<bool>) -> Option<(Stamp, Layout)> {
     let bytes = line.as_bytes();
     let mut words = 0;
     let mut at_boundary = true;
@@ -105,7 +121,10 @@ fn find_in_text(line: &str) -> Option<(Stamp, Layout)> {
         }
         if at_boundary && b.is_ascii_alphanumeric() {
             number |= b.is_ascii_digit();
-            let mut cursor = Cursor::new(&bytes[i..]);
+            let mut cursor = Cursor {
+                rest: &bytes[i..],
+                day_first,
+            };
             let (stamp, epoch) = match cursor.date_time(false) {
                 Some(s) => (Some(s), false),
                 None => (epoch(&bytes[i..]), true),
@@ -219,11 +238,16 @@ fn ends_word(rest: &[u8]) -> bool {
 #[derive(Clone, Copy)]
 struct Cursor<'a> {
     rest: &'a [u8],
+    /// Whether `04/12/26` starts with the day, if the log has told.
+    day_first: Option<bool>,
 }
 
 impl<'a> Cursor<'a> {
     fn new(rest: &'a [u8]) -> Self {
-        Cursor { rest }
+        Cursor {
+            rest,
+            day_first: None,
+        }
     }
 
     /// Run `f`, and undo what it read if it fails.
@@ -334,16 +358,21 @@ impl<'a> Cursor<'a> {
         })
         // 20261204
         .or_else(|| self.attempt(|c| full(year(c.digits(4)?)?, c.digits(2)?, c.digits(2)?)))
-        // 26/12/04
+        // 26/12/04, or 04/12/26
         .or_else(|| {
             self.attempt(|c| {
-                let y = 2000 + c.digits(2)?;
+                let first = c.digits(2)?;
                 c.one_of(b"/")?;
                 let m = c.digits(2)?;
                 c.one_of(b"/")?;
-                let d = c.digits(2)?;
+                let last = c.digits(2)?;
                 c.rest.first().is_none_or(|b| *b == b' ').then_some(())?;
-                full(y, m, d)
+                let only_last_is_a_year = first < FIRST_SHORT_YEAR && last >= FIRST_SHORT_YEAR;
+                if c.day_first.unwrap_or(only_last_is_a_year) {
+                    full(2000 + last, m, first)
+                } else {
+                    full(2000 + first, m, last)
+                }
             })
         })
         // 04/Dec/2026, 04-Dec-2026
@@ -434,28 +463,25 @@ impl<'a> Cursor<'a> {
             c.rest = &c.rest[len..];
             (len > 0).then(|| Cursor::new(&padded).digits(3))?
         });
-        let h = match self.attempt(|c| c.is_afternoon(short)) {
+        let h = match self.attempt(Self::is_afternoon) {
             Some(afternoon) if (1..=12).contains(&h) => h % 12 + if afternoon { 12 } else { 0 },
             _ => h,
         };
         Some(h * HOUR + m * MINUTE + s.min(59) * SECOND + ms.unwrap_or(0))
     }
 
-    /// Reads `AM` or `PM`. In a log, lowercase ones must follow the time without a space, because
-    /// `am` is also a word.
-    fn is_afternoon(&mut self, typed: bool) -> Option<bool> {
-        let mut spaced = self.spaces().is_some();
+    /// Reads `AM` or `PM`, in either case, with or without a space before it. `am` is also a
+    /// word, but as one it would only be misread after 12 o'clock.
+    fn is_afternoon(&mut self) -> Option<bool> {
+        self.spaces();
         // Recent versions of Java write a narrow space that doesn't break.
         if let Some(rest) = self.rest.strip_prefix("\u{202f}".as_bytes()) {
             self.rest = rest;
-            spaced = true;
         }
         let (half, rest) = self.rest.split_at_checked(2)?;
         let afternoon = match half {
-            b"AM" => false,
-            b"PM" => true,
-            b"am" if typed || !spaced => false,
-            b"pm" if typed || !spaced => true,
+            b"AM" | b"am" => false,
+            b"PM" | b"pm" => true,
             _ => return None,
         };
         self.rest = rest;
@@ -616,7 +642,6 @@ mod tests {
             ("2026-12-04 2:02:11pm up", 14),
             ("[2:02:11 PM] up", 14),
             // Words, and a clock that has 24 hours.
-            ("2026-12-04 02:02:11 pm up", 2),
             ("2026-12-04 02:02:11 PMC up", 2),
             ("2026-12-04 14:02:11 PM up", 14),
         ] {
@@ -630,6 +655,34 @@ mod tests {
             let stamp = parse_typed(typed).unwrap();
             assert_eq!(stamp.wall, WALL - 11 * SECOND, "{typed}");
         }
+    }
+
+    #[test]
+    fn lowercase_am_and_pm_after_a_space_are_read() {
+        let hour = |line: &str| found(line).0.rem_euclid(DAY) / HOUR;
+        for (line, expected) in [
+            ("2026-12-04 2:02:11 pm INFO up", 14),
+            ("2026-12-04 12:02:11 am INFO up", 0),
+            ("[2:02:11 pm] up", 14),
+            // Not at the end of a word.
+            ("2026-12-04 02:02:11 pm2 up", 2),
+        ] {
+            assert_eq!(hour(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_short_date_that_ends_with_its_year_is_not_from_2004() {
+        let line = "04/12/26 14:02:11 INFO up";
+        assert_eq!(found(line), (WALL, None, Detail::Full));
+        assert_eq!(parse_typed("04/12/26 14:02:11").unwrap().wall, WALL);
+        // Either number can be the year, so it is the first one, as in Spark.
+        let date = |line: &str| civil(found(line).0);
+        assert_eq!(date("15/12/26 14:02:11 INFO up"), (2015, 12, 26));
+        // The log says which one it is.
+        let read = |day_first| find_as(line, Some(day_first)).unwrap().0;
+        assert_eq!(civil(read(false).wall), (2004, 12, 26));
+        assert_eq!(read(true).wall, WALL);
     }
 
     #[test]

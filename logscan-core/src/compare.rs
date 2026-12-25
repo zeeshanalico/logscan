@@ -8,7 +8,18 @@
 //!   chance explains. Counts of independent events vary by about their square root, so the
 //!   increase must be more than three times that.
 //!
-//! Error-like patterns come first in both lists.
+//! More common means more than the rest of the log, and more than ever:
+//!
+//! - If everything is written more often, because there is more traffic, a pattern must have
+//!   grown twice as much as the other lines did.
+//! - A job that writes its lines once a day is not more common on the day after the time. So the
+//!   time before is divided into windows as long as the time since, and the pattern must have
+//!   more lines now than in the busiest of them.
+//!
+//! A pattern can only be new if something is known about the time before. If all its files start
+//! at the time or later, it is listed apart, as one with **no history**.
+//!
+//! Error-like patterns come first in all lists.
 
 use serde::Serialize;
 
@@ -21,7 +32,7 @@ use crate::summary::{
     duration, fill, group_digits, max_chars, short_example, tokens, truncate, write_location,
     write_raw, SummaryOptions,
 };
-use crate::timeline::{read_samples, LogError, Moment, Slots, Timeline};
+use crate::timeline::{read_samples, Filled, LogError, Moment, Slots, Timeline};
 
 /// A pattern must have at least this many lines since then to count as more common.
 const MIN_LINES: u64 = 5;
@@ -29,6 +40,8 @@ const MIN_LINES: u64 = 5;
 const MIN_RATIO: f64 = 2.0;
 /// The increase must be more than this many times the square root of the expected count.
 const MIN_DEVIATIONS: f64 = 3.0;
+/// The other lines say how much busier the log is only if there are this many before the time.
+const MIN_OTHER_LINES: u64 = 100;
 
 /// The part of the log before or after the given time.
 #[derive(Debug, Clone, Serialize)]
@@ -71,6 +84,11 @@ pub struct Comparison {
     pub total_patterns: usize,
     pub new: Vec<Change>,
     pub more_common: Vec<Change>,
+    /// Patterns that only files have which start at the given time or later. Nothing is known
+    /// about the time before, so they are neither new nor more common.
+    pub no_history: Vec<Change>,
+    /// How many of those there are. Not all may fit the token budget.
+    pub no_history_patterns: usize,
     /// New and more common patterns that did not fit the token budget.
     pub omitted_patterns: usize,
     pub estimated_tokens: usize,
@@ -99,12 +117,8 @@ pub fn compare<'a>(
     let (timeline, split, clusters) = parse_split(&mut blocks, since, config)?;
     let names = Names::of(blocks.logs());
 
-    let total = |slot: usize| {
-        clusters
-            .iter()
-            .filter_map(|c| Some(c.tally.as_ref()?.lines[slot]))
-            .sum()
-    };
+    let counted: Vec<Counts> = clusters.iter().map(counts).collect();
+    let total = |slot: usize| counted.iter().map(|n| n.lines[slot]).sum();
     let period = |from, to, lines| Period {
         from: timeline.format(from),
         to: timeline.format(to),
@@ -116,27 +130,59 @@ pub fn compare<'a>(
     let millis = |from: i64, to: i64| (to - from).max(SECOND) as f64;
     // A pattern can only appear while its files were written. One may go back much further than
     // another, because log rotation keeps more of it.
+    let spans = |c: &Cluster| -> Vec<(i64, i64)> {
+        let files = c.places.counts.keys();
+        let spans = files.filter_map(|&file| timeline.files[file]);
+        spans
+            .map(|(first, last)| (first.instant(), last.instant()))
+            .collect()
+    };
     let length_ratio = |c: &Cluster| {
-        let files = || {
-            let files = c.places.counts.keys();
-            files.filter_map(|&file| timeline.files[file])
-        };
-        let first = files().map(|(first, _)| first.instant()).min();
-        let last = files().map(|(_, last)| last.instant()).max();
+        let first = spans(c).iter().map(|(first, _)| *first).min();
+        let last = spans(c).iter().map(|(_, last)| *last).max();
         millis(split.instant(), last.unwrap_or_default())
             / millis(first.unwrap_or_default(), split.instant())
+    };
+    let has_history = |c: &Cluster, n: &Counts| {
+        n.before > 0 || spans(c).iter().any(|(first, _)| *first < split.instant())
+    };
+    // Lines of the patterns that could have been written before the time, in both periods.
+    let mut known = [0, 0];
+    for (c, n) in clusters.iter().zip(&counted) {
+        if has_history(c, n) {
+            known[0] += n.lines[0];
+            known[1] += n.lines[1];
+        }
+    }
+    // How many times as many other lines there are since the time. `None` if they are too few
+    // to tell.
+    let volume_ratio = |n: &Counts| {
+        let [before, after] = [0, 1].map(|slot| known[slot] - n.lines[slot]);
+        (before >= MIN_OTHER_LINES).then_some(after as f64 / before as f64)
     };
 
     let mut new = Vec::new();
     let mut more_common = Vec::new();
-    for c in &clusters {
-        let [before, after] = counts(c);
-        let is_new = before == 0;
-        let length_ratio = length_ratio(c);
-        if after == 0 || !(is_new || is_more_common(before, after, length_ratio)) {
+    let mut no_history = Vec::new();
+    for (c, n) in clusters.iter().zip(&counted) {
+        let Counts { before, after, .. } = *n;
+        if after == 0 {
             continue;
         }
-        let change = Change {
+        let is_new = before == 0;
+        let length_ratio = length_ratio(c);
+        let list = if !has_history(c, n) {
+            &mut no_history
+        } else if is_new {
+            &mut new
+        } else {
+            let expected_ratio = length_ratio.max(volume_ratio(n).unwrap_or(0.0));
+            if !is_more_common(before, after, expected_ratio) || !is_more_than(n.peak, after) {
+                continue;
+            }
+            &mut more_common
+        };
+        list.push(Change {
             id: c.id(),
             flagged: c.flagged,
             template: truncate(&c.template_string(), max_chars(c)),
@@ -152,15 +198,12 @@ pub fn compare<'a>(
             first_line: c.first_line,
             files: names.as_ref().map(|names| names.pattern(c)),
             example: c.examples.first().map(|e| short_example(c, e)),
-        };
-        if is_new {
-            new.push(change);
-        } else {
-            more_common.push(change);
-        }
+        });
     }
     // Stable sorts: `clusters` is ordered by count.
-    new.sort_by_key(|c| (!c.flagged, std::cmp::Reverse(c.after)));
+    for list in [&mut new, &mut no_history] {
+        list.sort_by_key(|c| (!c.flagged, std::cmp::Reverse(c.after)));
+    }
     more_common.sort_by(|a, b| {
         let ratio = |c: &Change| c.ratio.unwrap_or_default();
         (!a.flagged)
@@ -169,13 +212,16 @@ pub fn compare<'a>(
     });
 
     let found = new.len() + more_common.len();
+    let no_history_patterns = no_history.len();
     let files = names.map(|names| names.files(&clusters, opts.max_tokens));
     let mut notes = blocks.logs().notes();
     notes.extend(timeline.notes.iter().cloned());
-    let header_cost = tokens(380 + render_files(files.as_ref(), &notes).len());
+    // The first lines, headings and the note on what was left out.
+    let headings = if no_history.is_empty() { 380 } else { 500 };
+    let header_cost = tokens(headings + render_files(files.as_ref(), &notes).len());
     let budget = opts.max_tokens.saturating_sub(header_cost);
     let mut spent = 0;
-    let (new, more_common) = pick(new, more_common, budget, &mut spent);
+    let [new, more_common, no_history] = pick([new, more_common, no_history], budget, &mut spent);
     Ok(Comparison {
         before: period(timeline.first, split, total(0)),
         after: period(split, timeline.last, total(1)),
@@ -183,6 +229,8 @@ pub fn compare<'a>(
         omitted_patterns: found - new.len() - more_common.len(),
         new,
         more_common,
+        no_history,
+        no_history_patterns,
         estimated_tokens: spent + header_cost,
         files,
         notes,
@@ -198,17 +246,48 @@ fn parse_split(
     let samples = read_samples(blocks)?;
     let timeline = Timeline::read(blocks, &samples)?;
     let split = timeline.locate(since)?;
-    let slots = Slots::split(split);
+    let slots = Slots::windows(timeline.first, split, timeline.last);
     let clusters = parse_timed(blocks, &samples, config, &timeline, &slots)?;
     Ok((timeline, split, clusters))
 }
 
-/// Lines before and since the split. Lines from files without times are neither.
-fn counts(c: &Cluster) -> [u64; 2] {
-    match c.tally.as_ref().map(|t| t.counts.as_slice()) {
-        Some(&[before, after]) => [before, after],
-        _ => [0, 0],
+/// The lines of one pattern before and since the split. Lines from files without times are
+/// neither.
+#[derive(Debug, Clone, Copy, Default)]
+struct Counts {
+    /// Entries. A stack trace is one entry with many lines.
+    before: u64,
+    after: u64,
+    /// Lines before and since.
+    lines: [u64; 2],
+    /// The most entries in a time before the split that is as long as the time since.
+    peak: u64,
+}
+
+/// Count what [`parse_split`] put into the windows of [`Slots::windows`].
+fn counts(c: &Cluster) -> Counts {
+    let mut n = Counts::default();
+    let Some(tally) = &c.tally else {
+        return n;
+    };
+    let since = tally.slots() - 1;
+    // The window before this one, if it has lines.
+    let mut previous = None;
+    for filled in tally.filled() {
+        if filled.slot == since {
+            (n.after, n.lines[1]) = (filled.count, filled.lines);
+            continue;
+        }
+        n.before += filled.count;
+        n.lines[0] += filled.lines;
+        // Slot 0 is not a window.
+        if filled.slot > 0 {
+            let before = previous.filter(|p: &Filled| p.slot + 1 == filled.slot);
+            n.peak = n.peak.max(filled.count + before.map_or(0, |p| p.count));
+            previous = Some(*filled);
+        }
     }
+    n
 }
 
 /// `length_ratio` is the length of the time since the split, relative to the time before.
@@ -221,41 +300,47 @@ fn is_more_common(before: u64, after: u64, length_ratio: f64) -> bool {
         && after_count - expected > MIN_DEVIATIONS * expected.sqrt()
 }
 
-/// Fit both lists into the budget. Errors of either kind go before everything else.
-fn pick(
-    new: Vec<Change>,
-    more_common: Vec<Change>,
-    budget: usize,
-    spent: &mut usize,
-) -> (Vec<Change>, Vec<Change>) {
-    let split = new.len();
-    let all: Vec<Change> = new.into_iter().chain(more_common).collect();
-    let (errors, others): (Vec<usize>, Vec<usize>) = (0..all.len()).partition(|&i| all[i].flagged);
+/// Are there more lines since the split than in the busiest time of the same length before it,
+/// and by more than chance explains?
+fn is_more_than(peak: u64, after: u64) -> bool {
+    let expected = (peak + 1) as f64;
+    after as f64 - expected > MIN_DEVIATIONS * expected.sqrt()
+}
+
+/// Fit the lists into the budget. Errors of any kind go before everything else, and patterns
+/// without a history after the others, because less is known about them.
+fn pick(lists: [Vec<Change>; 3], budget: usize, spent: &mut usize) -> [Vec<Change>; 3] {
+    const NO_HISTORY: usize = 2;
+    let all: Vec<(usize, Change)> = (lists.into_iter().enumerate())
+        .flat_map(|(list, changes)| changes.into_iter().map(move |c| (list, c)))
+        .collect();
+    let order = |flagged: bool, no_history: bool| -> Vec<usize> {
+        let is_meant = |i: &usize| {
+            let (list, change) = &all[*i];
+            change.flagged == flagged && (*list == NO_HISTORY) == no_history
+        };
+        (0..all.len()).filter(is_meant).collect()
+    };
 
     let mut used = vec![false; all.len()];
     let mut chosen = Vec::new();
-    for order in [errors, others] {
+    for (flagged, no_history) in [(true, false), (true, true), (false, false), (false, true)] {
         fill(
-            &order,
-            |i| cost(&all[i]),
+            &order(flagged, no_history),
+            |i| cost(&all[i].1),
             &mut used,
             &mut chosen,
             spent,
             budget,
         );
     }
-    let (mut new, mut more_common) = (Vec::new(), Vec::new());
-    for (i, change) in all.into_iter().enumerate() {
-        if used[i] {
-            if i < split {
-                &mut new
-            } else {
-                &mut more_common
-            }
-            .push(change);
+    let mut picked: [Vec<Change>; 3] = Default::default();
+    for ((list, change), used) in all.into_iter().zip(used) {
+        if used {
+            picked[list].push(change);
         }
     }
-    (new, more_common)
+    picked
 }
 
 fn cost(c: &Change) -> usize {
@@ -294,19 +379,7 @@ pub fn render_comparison(c: &Comparison) -> String {
         let _ = writeln!(out, "\nNew:");
     }
     for p in &c.new {
-        let _ = writeln!(
-            out,
-            "  [{}] {:>11}x  first at {}, line {}{}  {}{}",
-            p.id,
-            group_digits(p.after),
-            p.first,
-            group_digits(p.first_line as u64),
-            (p.files.as_ref()).map_or(String::new(), PatternFiles::describe_first),
-            if p.flagged { "!! " } else { "" },
-            p.template
-        );
-        write_location(&mut out, p.location.as_deref());
-        write_example(&mut out, p);
+        write_first(&mut out, p);
     }
 
     if !c.more_common.is_empty() {
@@ -328,6 +401,25 @@ pub fn render_comparison(c: &Comparison) -> String {
         write_example(&mut out, p);
     }
 
+    if c.no_history_patterns > 0 {
+        let _ = writeln!(
+            out,
+            "\nNo history before {}, because their files start later ({}{}):",
+            c.after.from,
+            match c.no_history_patterns {
+                1 => "1 pattern".to_string(),
+                n => format!("{} patterns", group_digits(n as u64)),
+            },
+            match c.no_history.len() {
+                shown if shown < c.no_history_patterns => format!(", showing {shown}"),
+                _ => String::new(),
+            }
+        );
+    }
+    for p in &c.no_history {
+        write_first(&mut out, p);
+    }
+
     if c.omitted_patterns > 0 {
         let _ = writeln!(
             out,
@@ -336,6 +428,24 @@ pub fn render_comparison(c: &Comparison) -> String {
         );
     }
     out
+}
+
+/// A pattern that has no lines before the time, with where it first appeared.
+fn write_first(out: &mut String, p: &Change) {
+    use std::fmt::Write;
+    let _ = writeln!(
+        out,
+        "  [{}] {:>11}x  first at {}, line {}{}  {}{}",
+        p.id,
+        group_digits(p.after),
+        p.first,
+        group_digits(p.first_line as u64),
+        (p.files.as_ref()).map_or(String::new(), PatternFiles::describe_first),
+        if p.flagged { "!! " } else { "" },
+        p.template
+    );
+    write_location(out, p.location.as_deref());
+    write_example(out, p);
 }
 
 fn write_example(out: &mut String, c: &Change) {
@@ -380,7 +490,7 @@ pub fn examples_since<'a>(
     let (timeline, split, clusters) = parse_split(&mut blocks, since, config)?;
     let names = Names::of(blocks.logs());
     Ok(clusters.iter().find(|c| c.id() == id).map(|c| {
-        let [before, after] = counts(c);
+        let Counts { before, after, .. } = counts(c);
         let mut out = format!(
             "[{}] {after}x since {}, {before}x before  {}\n",
             c.id(),
@@ -573,6 +683,123 @@ mod tests {
         assert!(c.more_common.is_empty(), "{:?}", c.more_common);
     }
 
+    fn compared_files(files: &[(&str, String)], since: &str) -> Comparison {
+        let mut logs = Logs::default();
+        for (name, text) in files {
+            logs.add_reader(*name, Cursor::new(text.clone().into_bytes()))
+                .unwrap();
+        }
+        let opts = SummaryOptions::default();
+        compare(logs, since, &Config::default(), &opts).unwrap()
+    }
+
+    #[test]
+    fn a_pattern_of_a_file_that_starts_after_the_time_is_not_new() {
+        // Five days of one service, and the last 90 minutes of another.
+        let mut old = String::new();
+        for minute in (0..5 * 24 * 60).step_by(10) {
+            let (day, hour) = (1 + minute / 1440, minute / 60 % 24);
+            let time = format!("2026-12-{day:02}T{hour:02}:{:02}:00Z", minute % 60);
+            old += &format!("{time} INFO health check {minute} passed\n");
+            if minute >= 5 * 24 * 60 - 60 {
+                old += &format!("{time} ERROR disk quota exceeded for user {minute}\n");
+            }
+        }
+        let late: String = (0..90)
+            .map(|i| {
+                let time = format!("2026-12-05T{}:{:02}:30Z", 22 + i / 60, i % 60);
+                format!("{time} INFO billing heartbeat ok\n{time} ERROR ledger {i} is locked\n")
+            })
+            .collect();
+        let files = [("a.log", old), ("b.log", late)];
+        let c = compared_files(&files, "2026-12-05 22:00");
+        assert_eq!(
+            templates(&c.new),
+            ["ERROR disk quota exceeded for user <NUM>"]
+        );
+        assert!(c.more_common.is_empty(), "{:?}", c.more_common);
+        assert_eq!(
+            templates(&c.no_history),
+            ["ERROR ledger <NUM> is locked", "INFO billing heartbeat ok"]
+        );
+        assert_eq!((c.no_history_patterns, c.omitted_patterns), (2, 0));
+        let heartbeat = &c.no_history[1];
+        assert_eq!(
+            (heartbeat.before, heartbeat.after, heartbeat.ratio),
+            (0, 90, None)
+        );
+
+        let text = render_comparison(&c);
+        for expected in [
+            "1 of 4 patterns are new or more common (showing 1, ",
+            "\nNo history before 2026-12-05 22:00:00Z, because their files start later (2 patterns):\n",
+            "90x  first at 2026-12-05 22:00:30Z, line 1 of b.log  <ID>:<NUM>:<NUM> INFO billing heartbeat ok\n",
+        ] {
+            assert!(text.contains(expected), "{expected:?} not in\n{text}");
+        }
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!(json["no_history"][1]["after"], 90);
+        assert_eq!(json["no_history_patterns"], 2);
+    }
+
+    #[test]
+    fn more_traffic_with_the_same_mix_is_not_more_common() {
+        // Six hours, then one hour with three times as many lines of every kind, and a deadlock
+        // that comes far more often.
+        let mut text = String::new();
+        for minute in 0..7 * 60 {
+            let time = format!("2026-12-04T{:02}:{:02}", 8 + minute / 60, minute % 60);
+            let busy = minute >= 6 * 60;
+            for i in 0..if busy { 3 } else { 1 } {
+                for second in 0..6 {
+                    let second = i * 20 + second;
+                    text += &format!("{time}:{second:02}Z INFO GET /users/{minute} 200\n");
+                }
+                text += &format!("{time}:{:02}Z INFO cache {minute} refreshed\n", i * 20 + 7);
+                if minute % 10 == 0 {
+                    text += &format!(
+                        "{time}:{:02}Z ERROR upstream timeout after {minute}ms\n",
+                        i * 20 + 8
+                    );
+                }
+            }
+            if minute % 60 == 0 || busy {
+                text += &format!("{time}:59Z ERROR db deadlock on row {minute}\n");
+            }
+        }
+        let c = compared_files(&[("app.log", text)], "14:00");
+        assert_eq!(
+            templates(&c.more_common),
+            ["ERROR db deadlock on row <NUM>"]
+        );
+        assert!(c.new.is_empty());
+    }
+
+    #[test]
+    fn a_burst_that_comes_every_day_is_not_more_common() {
+        // A backup at 03:00 of every day. The log ends after the fourth one.
+        let mut text = String::new();
+        for minute in 0..3 * 24 * 60 + 3 * 60 + 5 {
+            let (day, hour) = (1 + minute / 1440, minute / 60 % 24);
+            let time = format!("2026-12-{day:02}T{hour:02}:{:02}", minute % 60);
+            text += &format!("{time}:00Z INFO tick {minute}\n");
+            if (hour, minute % 60) == (3, 0) {
+                for i in 0..50 {
+                    text += &format!("{time}:{i:02}Z INFO backup copied chunk {i}\n");
+                }
+                for i in 0..if day == 4 { 20 } else { 1 } {
+                    text += &format!("{time}:{:02}Z ERROR backup target lost {i}\n", 50 + i % 10);
+                }
+            }
+        }
+        let c = compared_files(&[("app.log", text)], "2026-12-04 02:55");
+        assert_eq!(
+            templates(&c.more_common),
+            ["ERROR backup target lost <NUM>"]
+        );
+        assert!(c.new.is_empty());
+    }
+
     #[test]
     fn several_files_are_compared_together() {
         let api: String = (0..60)
@@ -592,9 +819,11 @@ mod tests {
         assert_eq!((c.before.lines, c.after.lines), (30, 31));
         let text = render_comparison(&c);
         for expected in [
-            "1 of 3 patterns are new or more common",
+            // web.log starts after the time, so its error is not known to be new.
+            "0 of 3 patterns are new or more common",
             "Note: No times found, so not compared or shown with times: notes.txt\n",
             "Note: No time zone stated, so taken as Z: web.log\n",
+            "\nNo history before 2026-12-04 15:30:00Z, because their files start later (1 pattern):\n",
             "first at 2026-12-04 15:50:00Z, line 1 of web.log  !! ",
         ] {
             assert!(text.contains(expected), "{expected:?} not in\n{text}");

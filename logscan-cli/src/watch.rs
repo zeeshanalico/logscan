@@ -10,6 +10,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use logscan_core::{Config, Follower, NewPattern};
 
+use crate::input;
+
 /// How often to look for new lines.
 const INTERVAL: Duration = Duration::from_millis(200);
 
@@ -17,6 +19,7 @@ const INTERVAL: Duration = Duration::from_millis(200);
 type Piped = (usize, io::Result<Option<Vec<u8>>>);
 
 pub fn run(paths: &[PathBuf], config: Config, all: bool, json: bool) -> Result<()> {
+    input::stdin_once(paths)?;
     let (sender, receiver) = sync_channel(4);
     let mut logs = Follower::new(config, all, paths.len() > 1);
     let mut pipes = 0;
@@ -71,6 +74,7 @@ fn open(logs: &mut Follower, path: &Path, sender: &SyncSender<Piped>) -> Result<
         return Ok(false);
     }
     // Such as `<(docker logs -f app)` in a shell.
+    input::check_pipe(&meta)?;
     let log = logs.add_stream(path.display().to_string());
     follow_pipe(log, File::open(path)?, sender.clone());
     Ok(true)

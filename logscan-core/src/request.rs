@@ -3,8 +3,9 @@
 //! Services that pass a request on usually pass on its id as well, and write it to their logs. So
 //! the lines that have the id, put in order of time, tell what happened to the request.
 //!
-//! - The id must stand on its own: `42` is not found in `1042`. Upper and lower case are the
-//!   same, and so is a UUID with and without hyphens, because services don't agree on those.
+//! - The id must stand on its own: `42` is not found in `1042`, and `a716` is not found in
+//!   `a716-retry`, `a716@example.com` or a UUID that has it. Upper and lower case are the same,
+//!   and so is a UUID with and without hyphens, because services don't agree on those.
 //! - A stack trace is one entry, and so is a line with the indented lines below it. If the id is
 //!   anywhere in an entry, all of it belongs to the request.
 //! - One service may know the request by another id than the next. So the entries are searched for
@@ -46,6 +47,10 @@ const MAX_IDS: usize = 1 + MAX_OTHER_IDS;
 /// Another id in more entries than this, and more than the request itself, is not followed. It may
 /// be the id of a whole batch.
 const MAX_OTHER_ENTRIES: usize = 1_000;
+/// An id of at least this many characters is one wherever it stands between punctuation, such as
+/// the ids in `traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`. A shorter one
+/// can be a part of a longer id by chance: no group of a UUID is this long.
+const LONG_ID: usize = 16;
 /// Names of ids that a request can also have, without punctuation and in lowercase. Prefixes such
 /// as `X-` don't matter.
 const ID_NAMES: [&str; 4] = ["requestid", "reqid", "traceid", "correlationid"];
@@ -309,6 +314,7 @@ struct Needle {
     /// How it may be written. All start with the same byte.
     forms: Vec<String>,
     is_number: bool,
+    is_long: bool,
 }
 
 impl Needle {
@@ -327,6 +333,7 @@ impl Needle {
         Needle {
             forms,
             is_number: id.bytes().all(|b| b.is_ascii_digit()),
+            is_long: id.len() >= LONG_ID,
         }
     }
 
@@ -355,11 +362,15 @@ impl Needle {
         let Some(b) = next.next() else {
             return true;
         };
-        // `42` is not in `0.42`, `10:42:07` or `2026-12-42`.
-        let in_number = self.is_number
-            && b".,:-".contains(&b)
-            && next.next().is_some_and(|b| b.is_ascii_digit());
-        !(is_word(b) || in_number)
+        let after = next.next();
+        let goes_on = if self.is_number {
+            // `42` is not in `0.42`, `10:42:07` or `2026-12-42`.
+            b".,:-".contains(&b) && after.is_some_and(|b| b.is_ascii_digit())
+        } else {
+            // `a716` is not in `a716-retry`, `a716.2`, `a716@example.com` or a UUID.
+            !self.is_long && b"-.@".contains(&b) && after.is_some_and(|b| b.is_ascii_alphanumeric())
+        };
+        !(is_word(b) || goes_on)
     }
 
     fn is(&self, id: &str) -> bool {
@@ -951,6 +962,29 @@ mod tests {
         for id in [uuid, hex] {
             assert_eq!(lines(&one(&text, id)), [1, 2]);
         }
+    }
+
+    #[test]
+    fn an_id_that_is_part_of_a_longer_one_is_not_found() {
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let text = format!(
+            "a user {uuid} in\n\
+             b part a716.2 done\n\
+             c mail to a716@example.com\n\
+             d retry of request_id=a716-retry\n\
+             e x-a716 too\n\
+             f req a716 done.\n\
+             g [a716] id=a716, a716-\n"
+        );
+        let r = one(&text, "a716");
+        assert_eq!(lines(&r), [6, 7]);
+        assert_eq!(r.followed_ids, []);
+        for whole in [uuid, &uuid.replace('-', "")] {
+            assert_eq!(lines(&one(&text, whole)), [1]);
+        }
+        // A long id is not a part of another by chance: the span id of a `traceparent` header.
+        let text = "a traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\n";
+        assert_eq!(lines(&one(text, "00f067aa0ba902b7")), [1]);
     }
 
     #[test]

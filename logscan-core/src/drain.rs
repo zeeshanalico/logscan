@@ -15,6 +15,10 @@
 //! plain words, and not where a name is expected, as in `session opened for user bob`. If there are
 //! still more than a few, it turns into a normal bucket.
 //!
+//! A bucket keeps a limited number of templates. In a log whose lines are all unlike, every line
+//! would otherwise be compared with all lines before it. Lines that are like none of the
+//! templates of a full bucket share one more, which is mostly `<*>`.
+//!
 //! Drain assumes that the header (timestamp, host, process, ...) was cut off beforehand.
 //! Here [`parse`] and [`parse_parallel`] find the header that most lines share, and steps 1
 //! and 2 look only at the tokens after it. Templates still contain it.
@@ -52,7 +56,7 @@ use crate::blocks::{Block, Blocks};
 use crate::fnv::Fnv;
 use crate::header::{Formats, Header};
 use crate::json::read_json;
-use crate::mask::{mask_token, tokenize};
+use crate::mask::{mask_token, strip_colours, tokenize, tokenize_plain};
 use crate::sample::Sample;
 use crate::stamp::MINUTE;
 use crate::summary::Severity;
@@ -79,6 +83,9 @@ const MIN_WORDS: f64 = 0.5;
 
 /// Try a message behind at most this many headers of another log.
 const MAX_HEADERS: usize = 50;
+
+/// A bucket keeps at most this many templates. Lines that are like none of them share one more.
+const MAX_CLUSTERS: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -123,6 +130,8 @@ pub struct Cluster {
     pub(crate) warning: bool,
     /// What its bucket kept apart.
     pub(crate) apart: Apart,
+    /// These lines are like no template of their bucket, which was full: see [`MAX_CLUSTERS`].
+    pub(crate) rest: bool,
     /// When the lines were written, if that was asked for.
     pub(crate) tally: Option<Tally>,
     /// Set for stack traces.
@@ -279,6 +288,33 @@ struct Bucket {
     /// Indices into `clusters`.
     clusters: Vec<usize>,
     apart: Apart,
+    /// The cluster of the lines that are like none of `clusters`, once there are
+    /// [`MAX_CLUSTERS`] of those. Without it, every line of a log whose lines are all unlike
+    /// would be compared with all lines before it.
+    rest: Option<usize>,
+}
+
+impl Bucket {
+    /// The cluster that an entry joins: the most similar one, or the one for the rest if the
+    /// bucket is full.
+    fn place(
+        &self,
+        clusters: &[Cluster],
+        entry: &Entry,
+        skip: usize,
+        config: &Config,
+    ) -> Option<usize> {
+        let fits = |idx: &usize| {
+            let c = &clusters[*idx];
+            c.template.len() == entry.tokens.len() && c.trace == entry.trace
+        };
+        let rest = || self.rest.filter(fits);
+        if entry.rest {
+            return rest(); // found by another `Drain`
+        }
+        let is_full = self.clusters.len() >= MAX_CLUSTERS;
+        best_match(self, clusters, entry, skip, config).or_else(|| rest().filter(|_| is_full))
+    }
 }
 
 /// Which lines a bucket keeps apart, however similar they are. With too many variants, it goes on
@@ -447,7 +483,7 @@ impl Drain {
         let skip = self.header.skip(&entry.tokens);
         let key = group_key(entry, &self.header, skip, self.config.prefix_depth);
         let bucket = self.groups.get(&key)?;
-        best_match(bucket, &self.clusters, entry, skip, &self.config)
+        bucket.place(&self.clusters, entry, skip, &self.config)
     }
 
     /// The clusters so far. One whose lines were moved to another has a count of 0.
@@ -472,6 +508,7 @@ impl Drain {
             lines: c.lines,
             first_line: c.first_line,
             apart: c.apart,
+            rest: c.rest,
             tally: c.tally,
             trace: c.trace,
             places: c.places,
@@ -514,7 +551,7 @@ impl Drain {
             config, clusters, ..
         } = self;
 
-        match best_match(bucket, clusters, &entry, skip, config) {
+        match bucket.place(clusters, &entry, skip, config) {
             Some(idx) => {
                 let c = &mut clusters[idx];
                 for (i, (slot, tok)) in c.template.iter_mut().zip(tokens).enumerate() {
@@ -539,7 +576,14 @@ impl Drain {
             }
             None => {
                 let idx = clusters.len();
-                bucket.clusters.push(idx);
+                // A collision between buckets can leave the one for the rest unused.
+                let rest =
+                    bucket.rest.is_none() && (entry.rest || bucket.clusters.len() >= MAX_CLUSTERS);
+                if rest {
+                    bucket.rest = Some(idx);
+                } else {
+                    bucket.clusters.push(idx);
+                }
                 let too_many = apart != Apart::Nothing && bucket.clusters.len() > MAX_VARIANTS;
                 clusters.push(Cluster {
                     template: tokens.iter().map(|t| t.to_string()).collect(),
@@ -549,6 +593,7 @@ impl Drain {
                     flagged: entry.severity.flagged,
                     warning: entry.severity.warning,
                     apart,
+                    rest,
                     examples: examples
                         .iter()
                         .take(config.max_examples)
@@ -628,6 +673,8 @@ struct Entry<'a> {
     first_line: usize,
     /// See [`Cluster::apart`].
     apart: Apart,
+    /// See [`Cluster::rest`].
+    rest: bool,
     tally: Option<Tally>,
     trace: Option<TraceKind>,
     places: Places,
@@ -650,7 +697,11 @@ impl<'a> Entry<'a> {
                 severity.flagged |= json.trace.is_some();
                 (json.tokens, severity, json.trace)
             }
-            None => (tokenize(line), Severity::of(line), None),
+            // Colour codes are looked for only once.
+            None => match strip_colours(line) {
+                Cow::Borrowed(line) => (tokenize_plain(line), Severity::of(line), None),
+                Cow::Owned(line) => (own(tokenize_plain(&line)), Severity::of(&line), None),
+            },
         };
         Entry {
             tokens,
@@ -659,6 +710,7 @@ impl<'a> Entry<'a> {
             lines: 1,
             first_line: line_no,
             apart: Apart::default(),
+            rest: false,
             tally: None,
             trace,
             places: Places::default(),
@@ -720,12 +772,23 @@ fn group_key(entry: &Entry, header: &Header, skip: usize, depth: usize) -> u64 {
     h.finish()
 }
 
-/// Do the lines differ only in values, such as `key=<HEX>` and `key=<NUM>`?
+/// Do the lines differ only in values, such as `key=<HEX>` and `key=<NUM>`? Not `user=<NUM>` and
+/// `key=<NUM>`: what is around the values must be the same.
 fn same_words(template: &[String], tokens: &[Cow<str>]) -> bool {
-    template
-        .iter()
-        .zip(tokens)
-        .all(|(t, tok)| t == tok || (t.contains('<') && tok.contains('<')))
+    template.iter().zip(tokens).all(|(t, tok)| {
+        t == tok
+            || (t.contains('<') && tok.contains('<') && around_values(t).eq(around_values(tok)))
+    })
+}
+
+/// The characters of a token that are not in a placeholder: `key=` of `key=<NUM>`.
+fn around_values(token: &str) -> impl Iterator<Item = char> + '_ {
+    let mut inside = false;
+    token.chars().filter(move |&c| {
+        let was_inside = inside;
+        inside = c == '<' || inside && c != '>';
+        !inside && !was_inside
+    })
 }
 
 /// Do the lines have the same plain words, except where a name is expected?
@@ -1196,6 +1259,52 @@ mod tests {
         );
     }
 
+    /// 600 lines that start with one of 60 names, each written by `line`.
+    fn logins(line: impl Fn(&str) -> String) -> String {
+        let names: Vec<String> = (0..60u8)
+            .map(|i| {
+                format!(
+                    "{}{}",
+                    char::from(b'a' + i / 8),
+                    ["al", "bo", "cy", "da", "ed", "fi", "gu", "ho"][usize::from(i % 8)]
+                )
+            })
+            .collect();
+        (0..600).map(|i| line(&names[i * 7 % 60]) + "\n").collect()
+    }
+
+    #[test]
+    fn names_at_the_start_of_lines_without_a_header_do_not_split_patterns() {
+        let text = logins(|name| format!("{name} logged in from web"));
+        assert_eq!(both(&text), [("<*> logged in from web".to_string(), 600)]);
+    }
+
+    #[test]
+    fn rows_without_spaces_group_by_their_fields() {
+        let mut rows = logins(|name| format!("2026-12-04T10:00:01,INFO,{name},login"));
+        rows += &"2026-12-04T10:00:02,ERROR,payment,card,declined\n".repeat(3);
+        assert_eq!(
+            both(&rows),
+            [
+                (
+                    "<ID>:<NUM>:<NUM>, ERROR, payment, card, declined".to_string(),
+                    3
+                ),
+                ("<ID>:<NUM>:<NUM>, INFO, <*> login".to_string(), 600),
+            ]
+        );
+    }
+
+    #[test]
+    fn names_at_the_start_of_json_messages_do_not_split_patterns() {
+        let text =
+            logins(|name| format!(r#"{{"level":"info","msg":"{name} logged in from web"}}"#));
+        assert_eq!(
+            both(&text),
+            [("info <*> logged in from web".to_string(), 600)]
+        );
+    }
+
     /// Templates and counts, after checking that both parsers agree.
     fn both(text: &str) -> Vec<(String, u64)> {
         let config = Config {
@@ -1260,7 +1369,7 @@ mod tests {
     #[test]
     fn an_error_word_in_a_wildcard_still_flags_the_pattern() {
         let text =
-            "INFO moved to pool for failover by hand\nINFO moved to pool for timeouts by hand\n";
+            "INFO moved to pool for failures by hand\nINFO moved to pool for timeouts by hand\n";
         let clusters = parse(text, &Config::default());
         assert_eq!(templates(&clusters), ["INFO moved to pool for <*> by hand"]);
         assert!(clusters[0].flagged);
@@ -1283,6 +1392,95 @@ mod tests {
                 ("hello there <*>".to_string(), 200),
                 ("port <NUM> is down".to_string(), 100),
                 ("port <NUM> is up".to_string(), 100),
+            ]
+        );
+    }
+
+    /// Lines that share two words and nothing else. Every tenth is the same message.
+    fn unlike_lines(n: usize) -> String {
+        // Without vowels, so that no word looks like an error.
+        let letters = b"bcdfghjkmnpqrstv";
+        let word = |i: usize| -> String {
+            let hash = (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
+            let letter = |k| char::from(letters[(hash >> (4 * k)) as usize % 16]);
+            (0..5).map(letter).collect()
+        };
+        let line = |i: usize| {
+            if i.is_multiple_of(10) {
+                return "svc event cache was warmed up\n".to_string();
+            }
+            let words: Vec<String> = (0..4).map(|k| word(4 * i + k)).collect();
+            format!("svc event {}\n", words.join(" "))
+        };
+        (0..n).map(line).collect()
+    }
+
+    #[test]
+    fn lines_that_are_all_unlike_do_not_get_a_pattern_each() {
+        let text = unlike_lines(4_000);
+        let config = Config {
+            chunk_lines: 1_500,
+            ..Config::default()
+        };
+        let sequential = parse(&text, &config);
+        let parallel = parse_parallel(&text, &config);
+        assert_eq!(templates(&sequential), templates(&parallel));
+        // Each line is compared with the patterns of its bucket, so they must stay few.
+        assert!(
+            sequential.len() <= MAX_CLUSTERS + 1,
+            "{} patterns",
+            sequential.len()
+        );
+        assert_eq!(sequential.iter().map(|c| c.count).sum::<u64>(), 4_000);
+        let count = |template: &str| {
+            let found = sequential.iter().find(|c| c.template_string() == template);
+            found.map(|c| c.count)
+        };
+        assert_eq!(count("svc event cache was warmed up"), Some(400));
+        let rest = 3_600 - (MAX_CLUSTERS as u64 - 1);
+        assert_eq!(count("svc event <*> <*> <*> <*>"), Some(rest));
+    }
+
+    #[test]
+    fn a_bucket_with_fewer_patterns_than_the_limit_keeps_them_all() {
+        let text = unlike_lines(250);
+        assert_eq!(parse(&text, &Config::default()).len(), 226);
+    }
+
+    #[test]
+    fn coloured_levels_keep_lines_apart() {
+        let mut text = String::new();
+        for i in 0..20 {
+            text += &format!("\x1b[32mINFO\x1b[0m job {i} done\n");
+            text += &format!("\x1b[36mDEBUG\x1b[0m job {i} done\n");
+            text += &format!("\x1b[31mERROR\x1b[0m job {i} was not done in time\n");
+        }
+        let clusters = parse(&text, &Config::default());
+        assert_eq!(
+            templates(&clusters),
+            [
+                "DEBUG job <NUM> done",
+                "ERROR job <NUM> was not done in time",
+                "INFO job <NUM> done"
+            ]
+        );
+        let flagged: Vec<bool> = clusters.iter().map(|c| c.flagged).collect();
+        assert_eq!(flagged.iter().filter(|f| **f).count(), 1);
+    }
+
+    #[test]
+    fn short_messages_with_different_keys_are_different_patterns() {
+        let text = "conn closed user=5\nconn closed key=7\nconn closed key=9\n\
+                    request ok id=5\nrequest ok took=5ms\n\
+                    cache miss key=0x7ffee4a1\ncache miss key=12\n";
+        assert_eq!(
+            both(text),
+            [
+                ("cache miss key=<HEX>".to_string(), 2),
+                ("conn closed key=<NUM>".to_string(), 2),
+                ("conn closed user=<NUM>".to_string(), 1),
+                ("request ok id=<NUM>".to_string(), 1),
+                ("request ok took=<NUM>".to_string(), 1),
             ]
         );
     }

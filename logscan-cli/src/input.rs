@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use logscan_core::Logs;
 
 /// Keep this much of piped input in memory, and move it to a temporary file if there is more.
@@ -17,6 +17,7 @@ impl<T: Read + Seek + Send> Log for T {}
 
 /// Open log files and folders of them. The path `-` is stdin.
 pub fn open(paths: &[PathBuf]) -> Result<Logs<'static>> {
+    stdin_once(paths)?;
     let mut logs = Logs::default();
     for path in paths {
         if path.as_os_str() == "-" {
@@ -29,15 +30,41 @@ pub fn open(paths: &[PathBuf]) -> Result<Logs<'static>> {
     Ok(logs)
 }
 
+/// Stdin can be read only once, so `-` can be given only once.
+pub fn stdin_once(paths: &[PathBuf]) -> Result<()> {
+    if paths.iter().filter(|path| path.as_os_str() == "-").count() > 1 {
+        bail!("stdin can be read only once. Don't give `-` more than once");
+    }
+    Ok(())
+}
+
 fn add(logs: &mut Logs, path: &Path) -> Result<()> {
     let meta = fs::metadata(path)?;
     if meta.is_file() || meta.is_dir() {
         logs.add_path(path)?;
     } else {
         // Such as a named pipe, or `<(zcat app.log.gz)` in a shell.
+        check_pipe(&meta)?;
         let input = keep(File::open(path)?, MAX_PIPED_BYTES)?;
         logs.add_reader(path.display().to_string(), input)?;
     }
+    Ok(())
+}
+
+/// Something that is not a file or folder is read only if it is a pipe. A device such as
+/// `/dev/zero` never ends, and a terminal has no log.
+#[cfg(unix)]
+pub fn check_pipe(meta: &fs::Metadata) -> Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    if !meta.file_type().is_fifo() {
+        bail!("this is a device or socket, not a file, folder or pipe. Give `-` to read stdin");
+    }
+    Ok(())
+}
+
+/// Other systems don't say what is a pipe.
+#[cfg(not(unix))]
+pub fn check_pipe(_meta: &fs::Metadata) -> Result<()> {
     Ok(())
 }
 

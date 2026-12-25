@@ -6,7 +6,7 @@
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Seek};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -25,6 +25,8 @@ const MAX_FILES: usize = 100;
 const DELETED: Duration = Duration::from_secs(60);
 /// Look at this much of a file to find out if it is text.
 const HEAD_BYTES: u64 = 8 << 10;
+/// Remember this much of the end of what was read of a file, to notice that it was written anew.
+const TAIL_BYTES: usize = 256;
 
 /// Finds new kinds of errors in log files and folders of them while they are being written, also
 /// after log rotation. See [`WatchGroup`] for what is new.
@@ -77,6 +79,9 @@ struct GrowingFile {
     /// The file that had the path before. While it is open, no other can get its identity.
     previous: Option<Handle>,
     position: u64,
+    /// The last bytes before `position`, at most [`TAIL_BYTES`]. If the file has others there, it
+    /// was written anew, even if it is longer now than it was.
+    tail: Vec<u8>,
     is_in_folder: bool,
     /// Since when nothing has the path.
     deleted: Option<Instant>,
@@ -167,19 +172,18 @@ impl Follower {
     /// Returns whether there was anything. Then there may be more to read.
     pub fn poll(&mut self) -> io::Result<bool> {
         let start = Instant::now();
-        if self.read()? {
-            return Ok(true);
-        }
+        let read = self.read()?;
+        // Also while a file is being written all the time, or a new one would never be found.
         if self.scanned.elapsed() < SCAN_INTERVAL {
-            return Ok(false);
+            return Ok(read);
         }
         let found = self.scan()?;
         self.scanned = Instant::now();
-        if !found {
+        if !read && !found {
             let end = self.scanned;
             self.checks.push_back(Check { start, end });
         }
-        Ok(found)
+        Ok(read || found)
     }
 
     /// See [`WatchGroup::new_patterns`].
@@ -289,6 +293,7 @@ impl Follower {
             file,
             previous: None,
             position: 0,
+            tail: Vec::new(),
             is_in_folder,
             deleted: None,
         });
@@ -299,7 +304,9 @@ impl Follower {
         let GrowingFile { file, log, .. } = &mut self.files[i];
         let file = file.as_file_mut();
         self.group.log(*log).learn(&mut *file, Instant::now())?;
-        self.files[i].position = self.files[i].file.as_file_mut().stream_position()?;
+        let file = &mut self.files[i];
+        file.position = file.file.as_file_mut().stream_position()?;
+        file.tail = tail_before(file.file.as_file_mut(), file.position)?;
         Ok(())
     }
 
@@ -316,9 +323,14 @@ impl Follower {
         let file = &mut self.files[i];
         let path = file.path.display().to_string();
         let named = |e: io::Error| io::Error::new(e.kind(), format!("reading {path}: {e}"));
-        if file.file.as_file().metadata().map_err(named)?.len() < file.position {
+        let is_shorter = file.file.as_file().metadata().map_err(named)?.len() < file.position;
+        // `copytruncate` and `>` write a file anew. It can be longer already than what was read.
+        let is_other = is_shorter
+            || tail_before(file.file.as_file_mut(), file.position).map_err(named)? != file.tail;
+        if is_other {
             file.file.as_file_mut().rewind()?;
             file.position = 0;
+            file.tail.clear();
             self.start_again(i);
             return Ok(true);
         }
@@ -328,6 +340,9 @@ impl Follower {
             .read_to_end(&mut bytes)
             .map_err(named)?;
         file.position += n as u64;
+        file.tail.extend_from_slice(&bytes);
+        let old = file.tail.len().saturating_sub(TAIL_BYTES);
+        file.tail.drain(..old);
         self.group.log(file.log).add(&bytes, Instant::now());
         Ok(n > 0)
     }
@@ -417,6 +432,7 @@ impl Follower {
         let file = &mut self.files[i];
         file.previous = Some(mem::replace(&mut file.file, new));
         file.position = 0;
+        file.tail.clear();
         if is_renamed {
             // Such as `app.log.1`, which was `app.log` until now.
             let name = self.are_named.then(|| file.path.display().to_string());
@@ -427,6 +443,14 @@ impl Follower {
         }
         Ok(true)
     }
+}
+
+/// The bytes of the file just before the position, where it is left afterwards.
+fn tail_before(file: &mut File, position: u64) -> io::Result<Vec<u8>> {
+    let mut tail = vec![0; position.min(TAIL_BYTES as u64) as usize];
+    file.seek(SeekFrom::Start(position - tail.len() as u64))?;
+    file.read_exact(&mut tail)?;
+    Ok(tail)
 }
 
 fn invalid(problem: String) -> io::Error {
@@ -480,6 +504,24 @@ fn is_old(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_files_are_found_while_another_file_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.log");
+        fs::write(&path, "INFO started\n").unwrap();
+        let mut logs = Follower::new(Config::default(), false, true);
+        logs.add_path(dir.path()).unwrap();
+        logs.open_folders();
+        assert_eq!(logs.files(), 1);
+
+        let mut log = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        io::Write::write_all(&mut log, b"INFO ready\n").unwrap();
+        fs::write(dir.path().join("job.log"), "ERROR disk full\n").unwrap();
+        logs.scanned = Instant::now().checked_sub(SCAN_INTERVAL).unwrap();
+        assert!(logs.poll().unwrap());
+        assert_eq!(logs.files(), 2);
+    }
 
     #[test]
     fn rotated_logs_are_old() {

@@ -37,6 +37,8 @@ const MIN_LAYOUT_SHARE: usize = 20;
 const MIN_STAMPED_SHARE: usize = 100;
 /// At most this many buckets in [`Timeline::buckets`].
 const MAX_BUCKETS: i64 = 12;
+/// At most this many windows in [`Slots::windows`]: four days in windows of three minutes.
+const MAX_WINDOWS: i64 = 2_000;
 /// A log that changes its offset more often than this mixes time zones, so which one it used at
 /// a given time has no answer.
 const MAX_OFFSET_RUNS: usize = 100_000;
@@ -122,6 +124,8 @@ impl Moment {
 pub(crate) struct Clock {
     /// Where timestamps are in this log. Others are ignored.
     layouts: Arc<[Layout]>,
+    /// Whether a date such as `04/12/26` starts with the day in this log, if it has any.
+    day_first: Option<bool>,
     zone: Option<i16>,
     /// Convert everything to UTC.
     utc: bool,
@@ -135,7 +139,9 @@ pub(crate) struct Clock {
 impl Clock {
     /// Learn from a sample of the log where its timestamps are.
     fn learn(sample: &Sample) -> Option<LearnedClock> {
-        let found: Vec<(Stamp, Layout)> = sample.lines().filter_map(stamp::find).collect();
+        let day_first = day_first(sample);
+        let find = |line| stamp::find_as(line, day_first);
+        let found: Vec<(Stamp, Layout)> = sample.lines().filter_map(find).collect();
         if found.is_empty() || found.len() < sample.len() / MIN_STAMPED_SHARE {
             return None;
         }
@@ -153,6 +159,7 @@ impl Clock {
         };
         let clock = Clock {
             layouts: layouts.keys().copied().collect(),
+            day_first,
             // A line that doesn't state its zone is taken to be in the zone that others state.
             zone: stamps().find_map(|s| s.offset),
             utc: false,
@@ -169,7 +176,7 @@ impl Clock {
     }
 
     fn find(&self, line: &str) -> Option<Stamp> {
-        stamp::find(line)
+        stamp::find_as(line, self.day_first)
             .filter(|(_, layout)| self.layouts.contains(layout))
             .map(|(stamp, _)| stamp)
     }
@@ -198,6 +205,40 @@ impl Clock {
         }
         self.current
             .expect("a timeline's clocks start with a moment")
+    }
+}
+
+/// Does a date such as `04/12/26` start with the day in this log, and not with the year? `None`
+/// if the log has no such dates.
+///
+/// The year is the end that changes least. If both ends change as much, as in a log of one day,
+/// it is the end that [`stamp::find`] takes for the year in the first of these lines.
+fn day_first(sample: &Sample) -> Option<bool> {
+    let mut years = [BTreeSet::new(), BTreeSet::new()];
+    let mut first_line = None;
+    for line in sample.lines() {
+        let year = |day_first| {
+            let (stamp, _) = stamp::find_as(line, Some(day_first))?;
+            Some(civil(stamp.wall).0)
+        };
+        let read = [year(false), year(true)];
+        // Other dates are the same either way.
+        if read[0] != read[1] {
+            first_line.get_or_insert(line);
+            for (years, year) in years.iter_mut().zip(read) {
+                years.extend(year);
+            }
+        }
+    }
+    let [year_first, day_first] = years.map(|years| years.len());
+    let alone = || {
+        let read = |day_first| stamp::find_as(first_line?, day_first);
+        Some(read(None) == read(Some(true)))
+    };
+    match day_first.cmp(&year_first) {
+        std::cmp::Ordering::Less => Some(true),
+        std::cmp::Ordering::Greater => Some(false),
+        std::cmp::Ordering::Equal => alone(),
     }
 }
 
@@ -795,11 +836,20 @@ impl Slots {
         }
     }
 
-    /// Slot 0 is before `at`, slot 1 is from `at` on and has all the examples.
-    pub fn split(at: Moment) -> Self {
+    /// The last slot is from `at` on and has all the examples. The slots before it are windows
+    /// of half its length, back to `first`. Any two of them that follow each other are a time as
+    /// long as the last slot, and something shorter than a window is whole in one such pair,
+    /// wherever it starts. If there would be more than [`MAX_WINDOWS`], slot 0 has the time
+    /// before them, and else it is empty.
+    pub fn windows(first: Moment, at: Moment, last: Moment) -> Self {
+        let at = at.instant();
+        let width = ((last.instant() - at) / 2).max(1);
+        let before = (at - first.instant()).max(0);
+        let count = ((before + width - 1) / width).min(MAX_WINDOWS);
+        let edges: Vec<i64> = (0..=count).rev().map(|i| at - i * width).collect();
         Slots {
-            edges: vec![at.instant()],
-            examples_from: 1,
+            examples_from: edges.len(),
+            edges,
         }
     }
 
@@ -817,10 +867,20 @@ impl Slots {
 pub(crate) struct Tally {
     pub first: Moment,
     pub last: Moment,
-    /// Entries per slot. A stack trace is one entry with many lines.
-    pub counts: Vec<u64>,
-    /// Lines per slot.
-    pub lines: Vec<u64>,
+    /// How many slots there are.
+    slots: usize,
+    /// The slots that have lines, in order. There can be thousands of slots, and every line
+    /// starts as a tally of its own, so the empty ones are left out.
+    filled: Vec<Filled>,
+}
+
+/// What one slot of a [`Tally`] has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Filled {
+    pub slot: usize,
+    /// Entries. A stack trace is one entry with many lines.
+    pub count: u64,
+    pub lines: u64,
 }
 
 impl Tally {
@@ -828,25 +888,51 @@ impl Tally {
         Tally {
             first: moment,
             last: moment,
-            counts: vec![0; slots],
-            lines: vec![0; slots],
+            slots,
+            filled: Vec::new(),
         }
     }
 
     pub fn add(&mut self, moment: Moment, slot: usize, lines: u64) {
         self.widen(moment, moment);
-        self.counts[slot] += 1;
-        self.lines[slot] += lines;
+        let count = 1;
+        self.fill(Filled { slot, count, lines });
     }
 
     pub fn merge(&mut self, other: &Tally) {
         self.widen(other.first, other.last);
-        for (mine, theirs) in self.counts.iter_mut().zip(&other.counts) {
-            *mine += theirs;
+        for more in &other.filled {
+            self.fill(*more);
         }
-        for (mine, theirs) in self.lines.iter_mut().zip(&other.lines) {
-            *mine += theirs;
+    }
+
+    fn fill(&mut self, more: Filled) {
+        match self.filled.binary_search_by_key(&more.slot, |f| f.slot) {
+            Ok(i) => {
+                self.filled[i].count += more.count;
+                self.filled[i].lines += more.lines;
+            }
+            Err(i) => self.filled.insert(i, more),
         }
+    }
+
+    /// How many slots there are, with or without lines.
+    pub fn slots(&self) -> usize {
+        self.slots
+    }
+
+    /// The slots that have lines, in order.
+    pub fn filled(&self) -> &[Filled] {
+        &self.filled
+    }
+
+    /// Entries in every slot.
+    pub fn counts(&self) -> Vec<u64> {
+        let mut counts = vec![0; self.slots];
+        for filled in &self.filled {
+            counts[filled.slot] = filled.count;
+        }
+        counts
     }
 
     fn widen(&mut self, first: Moment, last: Moment) {
@@ -932,6 +1018,22 @@ mod tests {
         assert_eq!(times(&text)[0], "2026-12-04 14:00:00Z");
         let text = day_with(60, "1970-01-01T00:00:03Z boot");
         assert_eq!(times(&text)[60], "2026-12-04 14:59:00Z");
+    }
+
+    #[test]
+    fn short_dates_are_read_the_same_way_in_the_whole_file() {
+        let days = |line: fn(usize) -> String| -> String { (3..=20).map(line).collect() };
+        // Day, month and year. Alone, the line of the 15th could as well be from 2015.
+        let text = days(|day| format!("{day:02}/12/26 14:02:11 INFO up\n"));
+        let all = times(&text);
+        assert_eq!(all[0], "2026-12-03 14:02:11");
+        assert_eq!(all[12], "2026-12-15 14:02:11");
+        assert_eq!(all[17], "2026-12-20 14:02:11");
+        // Year, month and day, also in an old log.
+        let text = days(|day| format!("09/12/{day:02} 14:02:11 INFO up\n"));
+        let all = times(&text);
+        assert_eq!(all[0], "2009-12-03 14:02:11");
+        assert_eq!(all[17], "2009-12-20 14:02:11");
     }
 
     #[test]

@@ -272,6 +272,139 @@ async fn trace_follows_a_request_through_files() {
     client.cancel().await.unwrap();
 }
 
+/// A pattern can have millions of lines, and all of them would be one tool result.
+#[tokio::test]
+async fn show_returns_at_most_200_lines_and_says_that_there_are_more() {
+    let log = sample_log();
+    let client = connect().await;
+    let args = json!({ "file": log.path(), "json": true });
+    let result = call(&client, "summarize", args).await;
+    let summary: Value = serde_json::from_str(text(&result)).unwrap();
+    let id = &summary["frequent"][0]["id"];
+
+    let args = json!({ "file": log.path(), "id": id, "count": 1_000_000 });
+    let result = call(&client, "show", args).await;
+    let shown = text(&result);
+    assert_eq!(shown.lines().filter(|l| l.starts_with("  ")).count(), 200);
+    assert!(
+        shown.ends_with(
+            "\n(These are the first 200 of 2000: `count` can be at most 200. To see later ones, \
+             pass `since` with a time after these, or read the file itself.)\n"
+        ),
+        "{shown}"
+    );
+
+    // Nothing is said when all lines fit.
+    let args = json!({ "file": log.path(), "id": id, "count": 200 });
+    let result = call(&client, "show", args).await;
+    assert!(!text(&result).contains("at most 200"));
+
+    let tools = client.list_all_tools().await.unwrap();
+    let show = tools.iter().find(|t| t.name == "show").unwrap();
+    let count = &show.input_schema["properties"]["count"]["description"];
+    assert!(count.as_str().unwrap().contains("at most 200"), "{count}");
+    client.cancel().await.unwrap();
+}
+
+fn logscan_mcp() -> std::process::Command {
+    std::process::Command::new(env!("CARGO_BIN_EXE_logscan-mcp"))
+}
+
+/// Installers and people run these to see if the program works. No client is there to talk to.
+#[test]
+fn version_and_help_are_printed_without_starting_the_server() {
+    let run = |arg: &str| {
+        let output = logscan_mcp()
+            .arg(arg)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let version = concat!("logscan-mcp ", env!("CARGO_PKG_VERSION"), "\n");
+    for arg in ["--version", "-V"] {
+        assert_eq!(run(arg), (Some(0), version.into(), String::new()));
+    }
+    for arg in ["--help", "-h"] {
+        let (code, stdout, stderr) = run(arg);
+        assert_eq!((code, stderr.as_str()), (Some(0), ""));
+        assert!(stdout.contains("Usage: logscan-mcp"), "{stdout}");
+    }
+
+    let (code, stdout, stderr) = run("--port");
+    assert_eq!((code, stdout.as_str()), (Some(2), ""));
+    assert!(stderr.contains("unexpected argument '--port'"), "{stderr}");
+    assert!(stderr.contains("--help"), "{stderr}");
+}
+
+/// A client that goes away does not wait for an answer, so nothing is left to parse for. The
+/// server still takes five seconds to finish answers, for `printf '...' | logscan-mcp`.
+#[test]
+fn the_server_ends_with_its_client_even_while_it_parses() {
+    use std::io::{BufRead, BufReader};
+    use std::time::{Duration, Instant};
+
+    // Links to one file are read as many files, which takes long but needs little room.
+    let dir = tempfile::tempdir().unwrap();
+    let lines: String = (0..150_000)
+        .map(|i| format!("t INFO GET /users/{i} 200 {}ms\n", i % 50))
+        .collect();
+    std::fs::write(dir.path().join("0.log"), lines).unwrap();
+    for i in 1..40 {
+        std::fs::hard_link(
+            dir.path().join("0.log"),
+            dir.path().join(format!("{i}.log")),
+        )
+        .unwrap();
+    }
+
+    let mut server = logscan_mcp()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = server.stdin.take().unwrap();
+    let mut send = |message: Value| writeln!(stdin, "{message}").unwrap();
+    send(
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "test", "version": "1" },
+        }}),
+    );
+    let mut answer = String::new();
+    let mut stdout = BufReader::new(server.stdout.take().unwrap());
+    stdout.read_line(&mut answer).unwrap();
+    assert!(answer.contains("\"serverInfo\""), "{answer}");
+    send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    send(
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "summarize",
+            "arguments": { "files": dir.path() },
+        }}),
+    );
+    // Long enough for the server to start to parse.
+    std::thread::sleep(Duration::from_millis(500));
+
+    let closed = Instant::now();
+    drop(stdin);
+    let mut waited = Duration::ZERO;
+    while server.try_wait().unwrap().is_none() && waited < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+        waited = closed.elapsed();
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    assert!(
+        waited < Duration::from_secs(12),
+        "still running {waited:?} after its client went away"
+    );
+}
+
 fn append(path: &Path, text: &str) {
     let mut file = std::fs::OpenOptions::new()
         .create(true)

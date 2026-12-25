@@ -1,9 +1,10 @@
 use std::io::{self, ErrorKind, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
+use clap::error::ErrorKind as ArgsError;
+use clap::{CommandFactory, Parser, Subcommand};
 use logscan_core::{
     compare, decode, examples, examples_since, normalize_id, parse, render_comparison,
     render_request, render_text, summarize, summarize_logs, summarize_with_times, trace_request,
@@ -141,7 +142,16 @@ enum Command {
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().command {
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        if error.kind() == ArgsError::MissingRequiredArgument {
+            if let Some(message) = missing_id() {
+                eprint!("{message}");
+                std::process::exit(2);
+            }
+        }
+        error.exit()
+    });
+    match cli.command {
         Command::Summarize {
             files,
             max_tokens,
@@ -183,9 +193,9 @@ fn main() -> Result<()> {
                 print_out(&format!("{}\n", serde_json::to_string_pretty(&summary)?))?;
             } else {
                 print_out(&format!(
-                    "{}\nDrill down: logscan show {} <id>\n",
+                    "{}\nDrill down: {}\n",
                     render_text(&summary),
-                    in_command(&files)
+                    show_command(&files)
                 ))?;
             }
             if stats {
@@ -219,9 +229,9 @@ fn main() -> Result<()> {
                 print_out(&format!("{}\n", serde_json::to_string_pretty(&comparison)?))?;
             } else {
                 print_out(&format!(
-                    "{}\nDrill down: logscan show {} <id> --since {}\n",
+                    "{}\nDrill down: {} --since {}\n",
                     render_comparison(&comparison),
-                    in_command(&files),
+                    show_command(&files),
                     quote::for_shell(&since)
                 ))?;
             }
@@ -290,11 +300,46 @@ fn describe(files: &[PathBuf]) -> String {
     }
 }
 
+/// The error for `logscan show app.log`, or `None` if something else is wrong. The id comes last,
+/// so clap reads a single argument as the id and says that the files are missing.
+fn missing_id() -> Option<String> {
+    let mut command = Cli::command().ignore_errors(true);
+    let matches = command.try_get_matches_from_mut(std::env::args_os()).ok()?;
+    let (name, given) = matches.subcommand()?;
+    let kind = match name {
+        "show" => "pattern",
+        "trace" => "request",
+        _ => return None,
+    };
+    let id = given.try_get_one::<String>("id").ok()??;
+    if !matches!(given.try_contains_id("files"), Ok(false)) {
+        return None;
+    }
+    let problem = if Path::new(id).exists() {
+        format!("the {kind} id is missing after {id}")
+    } else {
+        format!("no log file is given before the {kind} id {id}")
+    };
+    let usage = command.find_subcommand_mut(name)?.render_usage();
+    Some(format!(
+        "error: {problem}\n\n{usage}\n\nFor more information, try '--help'.\n"
+    ))
+}
+
+/// The command that shows the lines of a pattern in these logs.
+fn show_command(files: &[PathBuf]) -> String {
+    // It has ended by now.
+    if files.iter().any(|file| file.as_os_str() == "-") {
+        return "save the log to a file, then run: logscan show <file> <id>".into();
+    }
+    format!("logscan show {} <id>", in_command(files))
+}
+
 /// The files as arguments of a suggested command.
 fn in_command(files: &[PathBuf]) -> String {
     let quoted: Vec<String> = files
         .iter()
-        .map(|file| quote::for_shell(&file.to_string_lossy()))
+        .map(|file| quote::for_shell(&not_an_option(file).to_string_lossy()))
         .collect();
     let arguments = quoted.join(" ");
     // The shell may have turned `*.log` into hundreds of names.
@@ -302,6 +347,14 @@ fn in_command(files: &[PathBuf]) -> String {
         return "<the same files>".into();
     }
     arguments
+}
+
+/// A file name that starts with `-` would be read as an option, so it gets `./` in front.
+fn not_an_option(file: &Path) -> PathBuf {
+    if file.is_relative() && file.as_os_str().as_encoded_bytes().starts_with(b"-") {
+        return Path::new(".").join(file);
+    }
+    file.to_path_buf()
 }
 
 /// Like `print!`, but without its panic when the reader has closed the pipe, as `head` does once

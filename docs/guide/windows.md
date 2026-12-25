@@ -42,7 +42,7 @@ ipconfig /all > output.log
 logscan summarize output.log
 ```
 
-Windows PowerShell 5.1, the version that comes with Windows, writes UTF-16 files for `>`. logscan reads them since version 0.1.2. In older versions the summary comes out garbled and errors are not marked with `!!`, so [update](install.md#update-or-remove-it) if you see that.
+Windows PowerShell 5.1, the version that comes with Windows, writes UTF-16 files for `>`. logscan reads them since version 0.1.2, also without the marker at the start of the file. In older versions the summary comes out garbled and errors are not marked with `!!`, so [update](install.md#update-or-remove-it) if you see that.
 
 ## Summarize the Windows event log
 

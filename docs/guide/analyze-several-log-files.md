@@ -80,7 +80,7 @@ logscan diff logs --since "2026-12-04 15:00"
 - **Different time zones:** if the files state more than one zone, all times are in UTC, and so is a time that you give without a zone.
 - **No zone or no year:** a file that doesn't state it is taken to use the same as a file that does. The output says when a zone was filled in. Check that it is right, because an app may log local time next to a server that logs UTC.
 - **No times at all:** `--times` still lists the patterns of such a file, without times. `diff` can't compare them. The same goes for a file that shows only the time of day, if others show dates.
-- **Files that start later:** a pattern is compared only with the time that its own files cover, so a log that began yesterday doesn't look like a sudden increase.
+- **Files that start later:** a pattern is compared only with the time that its own files cover, so a log that began yesterday doesn't look like a sudden increase. The patterns of a file that starts at the time you gave or later are listed apart, as ones with no history, and not as new.
 
 ## How files are combined
 

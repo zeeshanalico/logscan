@@ -1,3 +1,11 @@
-/target
+**/target
 /.git
 *.log
+# Not needed to build logscan-mcp. The crates' own README files are, so they stay.
+/.github
+/benchmarks
+/docs
+/mcpb
+/npm
+/plugins
+/site
