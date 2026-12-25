@@ -342,21 +342,22 @@ fn stdin_can_be_given_only_once() {
 fn a_missing_id_is_called_a_missing_id() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("app.log"), "INFO started\n").unwrap();
+    // The usage starts with the name of the program, which is `logscan.exe` on Windows.
     for (args, message, usage) in [
         (
             ["show", "app.log"],
             "error: the pattern id is missing after app.log\n",
-            "Usage: logscan show [OPTIONS] <FILE>... <ID>\n",
+            " show [OPTIONS] <FILE>... <ID>\n",
         ),
         (
             ["trace", "app.log"],
             "error: the request id is missing after app.log\n",
-            "Usage: logscan trace [OPTIONS] <FILE>... <ID>\n",
+            " trace [OPTIONS] <FILE>... <ID>\n",
         ),
         (
             ["show", "3fa2c91b"],
             "error: no log file is given before the pattern id 3fa2c91b\n",
-            "Usage: logscan show [OPTIONS] <FILE>... <ID>\n",
+            " show [OPTIONS] <FILE>... <ID>\n",
         ),
     ] {
         let output = logscan().current_dir(&dir).args(args).output().unwrap();
