@@ -131,6 +131,59 @@ fn diff_and_show_find_what_a_deploy_broke() {
 }
 
 #[test]
+fn show_goes_on_after_the_lines_that_it_printed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("logs")).unwrap();
+    for name in ["api.log", "web.log"] {
+        let lines: String = (0..4).map(|i| format!("INFO job {i} done\n")).collect();
+        fs::write(dir.path().join("logs").join(name), lines).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let output = logscan().args(args).current_dir(&dir).output().unwrap();
+        assert!(output.status.success(), "{args:?}");
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let (json, _) = run(&["summarize", "logs", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let id = json["frequent"][0]["id"].as_str().unwrap();
+
+    // The lines go to stdout alone, so that they can be piped to another program.
+    let (lines, note) = run(&["show", "logs", id, "-n", "3"]);
+    assert!(
+        lines.ends_with("api.log:\n  INFO job 0 done\n  INFO job 1 done\n  INFO job 2 done\n"),
+        "{lines}"
+    );
+    let place = Path::new("logs").join("api.log");
+    // The shell of Windows may need the place in quotes.
+    let command = format!("More lines: logscan show logs {id} -n 3 --after ");
+    assert!(note.starts_with(&command), "{note}");
+    assert!(note.contains("api.log:3"), "{note}");
+    let web = Path::new("logs").join("web.log");
+
+    let after = format!("{}:3", place.display());
+    let (lines, note) = run(&["show", "logs", id, "-n", "3", "--after", &after]);
+    assert!(
+        lines.ends_with(&format!(
+            "api.log:\n  INFO job 3 done\n{}:\n  INFO job 0 done\n  INFO job 1 done\n",
+            web.display()
+        )),
+        "{lines}"
+    );
+    assert!(note.contains("--after"), "{note}");
+
+    let after = format!("{}:2", web.display());
+    let (lines, note) = run(&["show", "logs", id, "--after", &after]);
+    assert!(
+        lines.ends_with("web.log:\n  INFO job 2 done\n  INFO job 3 done\n"),
+        "{lines}"
+    );
+    assert_eq!(note, "");
+}
+
+#[test]
 fn times_need_timestamps() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("app.log"), "INFO started\n").unwrap();

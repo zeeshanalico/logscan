@@ -288,13 +288,13 @@ async fn show_returns_at_most_200_lines_and_says_that_there_are_more() {
     assert_eq!(shown.lines().filter(|l| l.starts_with("  ")).count(), 200);
     assert!(
         shown.ends_with(
-            "\n(These are the first 200 of 2000: `count` can be at most 200. To see later ones, \
-             pass `since` with a time after these, or read the file itself.)\n"
+            "\n(`count` can be at most 200. The pattern has more lines after these. To see them, \
+             call `show` again with `after` set to \"200\".)\n"
         ),
         "{shown}"
     );
 
-    // Nothing is said when all lines fit.
+    // Nothing is said about `count` when it was not too high.
     let args = json!({ "file": log.path(), "id": id, "count": 200 });
     let result = call(&client, "show", args).await;
     assert!(!text(&result).contains("at most 200"));
@@ -303,6 +303,61 @@ async fn show_returns_at_most_200_lines_and_says_that_there_are_more() {
     let show = tools.iter().find(|t| t.name == "show").unwrap();
     let count = &show.input_schema["properties"]["count"]["description"];
     assert!(count.as_str().unwrap().contains("at most 200"), "{count}");
+    client.cancel().await.unwrap();
+}
+
+/// What `show` says to pass as `after` to see the next lines, if the pattern has more.
+fn next_lines(shown: &str) -> Option<String> {
+    let (_, rest) = shown.split_once("with `after` set to \"")?;
+    Some(rest.split_once('"')?.0.to_string())
+}
+
+#[tokio::test]
+async fn show_goes_on_after_the_lines_that_it_returned() {
+    let log = sample_log();
+    let client = connect().await;
+    let args = json!({ "file": log.path(), "json": true });
+    let summary: Value =
+        serde_json::from_str(text(&call(&client, "summarize", args).await)).unwrap();
+    let id = &summary["frequent"][0]["id"];
+
+    let mut found = Vec::new();
+    let mut after: Option<String> = None;
+    let mut calls = 0;
+    loop {
+        let mut args = json!({ "file": log.path(), "id": id, "count": 150 });
+        if let Some(after) = &after {
+            args["after"] = json!(after);
+        }
+        let result = call(&client, "show", args).await;
+        let shown = text(&result);
+        let lines = shown.lines().filter(|l| l.starts_with("  "));
+        found.extend(lines.map(|l| l.trim().to_string()));
+        calls += 1;
+        after = next_lines(shown);
+        if after.is_none() {
+            assert!(!shown.contains("more lines"), "{shown}");
+            break;
+        }
+    }
+    let expected: Vec<String> = (0..2_000)
+        .map(|i| format!("t INFO GET /users/{i} 200 {}ms", i % 50))
+        .collect();
+    assert_eq!(found, expected);
+    assert_eq!(calls, 14);
+
+    // The few lines that were kept by `summarize` also say where the next ones are.
+    let result = call(&client, "show", json!({ "file": log.path(), "id": id })).await;
+    assert_eq!(next_lines(text(&result)).as_deref(), Some("5"));
+
+    let args = json!({ "file": log.path(), "id": id, "after": "page 2" });
+    let result = call(&client, "show", args).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(
+        text(&result).contains("can't go on after \"page 2\""),
+        "{}",
+        text(&result)
+    );
     client.cancel().await.unwrap();
 }
 

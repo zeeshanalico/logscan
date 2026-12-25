@@ -45,6 +45,7 @@ Give the same files as for `summarize` or `diff`, or the ids can differ. `<ID>` 
 |---|---|---|
 | `-n`, `--count <N>` | 5 | How many lines to print, starting from the first match in the file |
 | `--since <TIME>` | off | Print only lines since this time |
+| `--after <PLACE>` | off | Go on after this place: a line number, or `file:line` if there are several files. `show` prints the command with it if the pattern has more lines |
 | `--similarity <0.0-1.0>` | 0.5 | Must be the same value you used with `summarize` or `diff` |
 
 ## logscan trace

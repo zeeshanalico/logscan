@@ -30,7 +30,7 @@ use crate::places::{render_files, Files, Names, PatternFiles};
 use crate::stamp::SECOND;
 use crate::summary::{
     duration, fill, group_digits, max_chars, short_example, tokens, truncate, write_location,
-    write_raw, SummaryOptions,
+    Shown, SummaryOptions,
 };
 use crate::timeline::{read_samples, Filled, LogError, Moment, Slots, Timeline};
 
@@ -293,26 +293,22 @@ impl SplitLogs {
 
     /// Raw lines of one pattern since the time, `count` of them at most and no more than were
     /// kept. `None` if no pattern has that id.
-    pub fn examples(&self, id: &str, count: usize) -> Option<String> {
+    pub fn examples(&self, id: &str, count: usize) -> Option<Shown> {
         let c = self.clusters.iter().find(|c| c.id() == id)?;
-        let c = &c.with_examples(count);
         let Counts { before, after, .. } = counts(c);
-        let mut out = format!(
+        let mut head = format!(
             "[{}] {after}x since {}, {before}x before  {}\n",
             c.id(),
             self.timeline.format(self.split),
             c.template_string(),
         );
-        write_location(&mut out, c.location());
+        write_location(&mut head, c.location());
         if let Some(names) = &self.names {
-            out.push_str(&names.render_counts(c));
-            out.push_str("\n\n");
-            names.write_examples(&mut out, c);
-        } else {
-            out.push('\n');
-            write_raw(&mut out, &c.examples);
+            head.push_str(&names.render_counts(c));
+            head.push('\n');
         }
-        Some(out)
+        head.push('\n');
+        Some(Shown::of(head, c, count, self.names.as_ref()))
     }
 }
 
@@ -565,7 +561,8 @@ pub fn examples_since<'a>(
     since: &str,
     config: &Config,
 ) -> Result<Option<String>, LogError> {
-    Ok(SplitLogs::read(logs, since, config)?.examples(id, config.max_examples))
+    let shown = SplitLogs::read(logs, since, config)?.examples(id, config.max_examples);
+    Ok(shown.map(|shown| shown.text))
 }
 
 #[cfg(test)]
@@ -908,9 +905,39 @@ mod tests {
         for id in ids {
             for count in [1, 3] {
                 let again = examples_since(log(), id, "2026-12-04 12:00", &config(count));
-                assert_eq!(split.examples(id, count), again.unwrap(), "{count} of {id}");
+                let shown = split.examples(id, count).map(|shown| shown.text);
+                assert_eq!(shown, again.unwrap(), "{count} of {id}");
             }
         }
         assert_eq!(split.examples("00000000", 3), None);
+    }
+
+    #[test]
+    fn pages_of_a_pattern_since_a_time_follow_each_other() {
+        let config = |after: Option<String>| Config {
+            chunk_lines: 500,
+            max_examples: 8,
+            examples_after: after,
+            ..Config::default()
+        };
+        let log = deploy_log();
+        let read = |after| SplitLogs::read(Cursor::new(log.clone()), "12:00", &config(after));
+        let changes = read(None).unwrap().compare(&SummaryOptions::default());
+        let change = changes.more_common.first().unwrap();
+
+        let mut found: Vec<String> = Vec::new();
+        let mut after = None;
+        loop {
+            let shown = read(after).unwrap().examples(&change.id, 7).unwrap();
+            let lines = shown.text.lines().filter(|line| line.starts_with("  2026"));
+            found.extend(lines.map(|line| line.trim().to_string()));
+            after = shown.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(found.len() as u64, change.after);
+        let in_the_log = log.lines().filter(|line| found.iter().any(|f| f == line));
+        assert_eq!(found, in_the_log.collect::<Vec<_>>());
     }
 }

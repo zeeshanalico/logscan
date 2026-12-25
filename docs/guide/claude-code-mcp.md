@@ -65,8 +65,9 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 |---|---|---|
 | `files` | required | The same paths as for `summarize` or `diff` |
 | `id` | required | Pattern id from `summarize` or `diff` |
-| `count` | 5 | Number of lines, at most 200. The result says if the pattern has more |
+| `count` | 5 | Number of lines, at most 200 |
 | `since` | none | Return only lines since this time |
+| `after` | none | Go on after this place. If the pattern has more lines, the result ends with the value to pass here |
 | `similarity` | 0.5 | Must match the value given to `summarize` or `diff` |
 
 **`trace`** returns everything that happened to [one request](follow-a-request.md), in order of time and across files.
@@ -100,7 +101,7 @@ The agent sees the same text as the [command line](analyze-large-log-files.md) p
 
 - **A log that changed is read again.** The patterns are only used again if every file still has the same size and time of change.
 - **More than 5 lines** of a pattern are not kept. A `show` with a higher `count` reads the logs once more, and keeps that many lines for the calls after it.
-- **Not kept:** `summarize` with `times`, and `trace`.
+- **Not kept:** `summarize` with `times`, `show` with `after`, and `trace`. Each of those calls reads the logs.
 - The server keeps the logs of the last 4 calls, and at most 256 MB. Nothing is written to disk, and all of it is gone when the server stops.
 
 ## Let the agent check a deploy

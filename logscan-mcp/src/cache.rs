@@ -19,8 +19,8 @@ use logscan_core::{Config, LogError, Logs, ParsedLogs, SplitLogs};
 const MAX_ENTRIES: usize = 4;
 /// Keep at most this much, in bytes. It is mostly the lines of the patterns.
 const MAX_MEMORY: usize = 256 << 20;
-/// Keep at least this many lines of every pattern, which is what `show` returns if it is not
-/// asked for more. So a `show` after a `summarize` doesn't have to read the logs again.
+/// Keep enough lines of every pattern to show at least this many, which is what `show` returns if
+/// it is not asked for more. So a `show` after a `summarize` doesn't have to read the logs again.
 pub const SHOW_LINES: usize = 5;
 
 /// The logs that were parsed last, the latest at the end.
@@ -56,6 +56,10 @@ struct Stamp {
 impl Key {
     /// `None` if it is not known what the files are like now. Then nothing is kept.
     fn of(paths: &[String], logs: &Logs, config: &Config, since: Option<&str>) -> Option<Self> {
+        // Lines from a place on are asked for once, and would take the room of the first ones.
+        if config.examples_after.is_some() {
+            return None;
+        }
         let mut files = Vec::new();
         for path in logs.paths() {
             let meta = fs::metadata(path).ok()?;
@@ -92,8 +96,8 @@ impl Kept {
 }
 
 impl Cache {
-    /// The patterns of the logs, with at least `lines` lines of each. `paths` are the logs as the
-    /// agent named them.
+    /// The patterns of the logs, with enough lines of each to show `lines` of them and to know
+    /// whether there are more. `paths` are the logs as the agent named them.
     pub fn whole(
         &self,
         paths: &[String],
@@ -131,7 +135,7 @@ impl Cache {
     fn get(&self, key: Option<&Key>, lines: usize) -> Option<Kept> {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let i = entries.iter().position(|(k, _)| Some(k) == key)?;
-        if entries[i].1.max_examples() < lines {
+        if entries[i].1.max_examples() <= lines {
             return None;
         }
         let entry = entries.remove(i);
@@ -157,9 +161,10 @@ impl Cache {
     }
 }
 
+/// One line more than is shown tells whether the pattern has more.
 fn keeping(config: &Config, lines: usize) -> Config {
     Config {
-        max_examples: lines.max(SHOW_LINES),
+        max_examples: lines.max(SHOW_LINES) + 1,
         ..config.clone()
     }
 }
@@ -271,13 +276,43 @@ mod tests {
         let paths = [log(dir.path(), "a.log")];
         let cache = Cache::default();
         let few = whole(&cache, &paths, 0.5, 2);
-        assert_eq!(few.max_examples(), SHOW_LINES);
+        // One more than is shown, which tells whether the pattern has more.
+        assert_eq!(few.max_examples(), SHOW_LINES + 1);
         assert!(Arc::ptr_eq(&few, &whole(&cache, &paths, 0.5, SHOW_LINES)));
 
         let many = whole(&cache, &paths, 0.5, 50);
-        assert_eq!(many.max_examples(), 50);
+        assert_eq!(many.max_examples(), 51);
         // That one has enough lines for every call with fewer.
         assert!(Arc::ptr_eq(&many, &whole(&cache, &paths, 0.5, SHOW_LINES)));
+        assert!(Arc::ptr_eq(&many, &whole(&cache, &paths, 0.5, 50)));
+    }
+
+    #[test]
+    fn lines_after_a_place_do_not_take_the_place_of_the_first_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [log(dir.path(), "a.log")];
+        let cache = Cache::default();
+        let first = whole(&cache, &paths, 0.5, SHOW_LINES);
+        let later = || {
+            let config = Config {
+                examples_after: Some("100".into()),
+                ..Config::default()
+            };
+            let mut logs = Logs::default();
+            logs.add_path(&paths[0]).unwrap();
+            cache.whole(&paths, logs, &config, SHOW_LINES).unwrap()
+        };
+        let id = first.summarize(&SummaryOptions::default()).frequent[0]
+            .id
+            .clone();
+        let shown = later().examples(&id, 1).unwrap();
+        assert!(
+            shown.text.ends_with("INFO job 100 done\n"),
+            "{}",
+            shown.text
+        );
+        assert!(!Arc::ptr_eq(&later(), &later()));
+        assert!(Arc::ptr_eq(&first, &whole(&cache, &paths, 0.5, SHOW_LINES)));
     }
 
     #[test]

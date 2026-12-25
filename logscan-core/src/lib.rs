@@ -59,7 +59,8 @@ pub use places::{FileCount, FileLines, Files, PatternFiles};
 pub use request::{render_request, trace_request, OtherId, Request, RequestEntry};
 pub use summary::{
     examples, group_digits, normalize_id, render_examples, render_text, summarize, summarize_logs,
-    summarize_with_times, LogTimes, ParsedLogs, Pattern, PatternTimes, Summary, SummaryOptions,
+    summarize_with_times, LogTimes, ParsedLogs, Pattern, PatternTimes, Shown, Summary,
+    SummaryOptions,
 };
 pub use timeline::{LogError, TimeError};
 pub use watch::{NewPattern, Repeat, Surge, WatchGroup, Watcher};

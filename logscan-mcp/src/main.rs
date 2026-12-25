@@ -110,6 +110,10 @@ struct ShowArgs {
     /// Show only lines since this time, written like for `diff`.
     #[serde(default)]
     since: Option<String>,
+    /// Show the lines after this place, to go on where an earlier `show` ended. Copy it from
+    /// what that call said, with the same files, `since` and `similarity`.
+    #[serde(default)]
+    after: Option<String>,
     /// Must match the value used with `summarize` or `diff`.
     #[serde(default = "default_similarity")]
     similarity: f64,
@@ -240,7 +244,8 @@ impl LogscanServer {
     #[tool(
         description = "Show the first raw log lines, or whole stack traces, that match one pattern id \
             from `summarize` or `diff`: 5 of them, or `count`, which can be at most 200. With \
-            `since`, they are the first ones since that time.",
+            `since`, they are the first ones since that time. If the pattern has more lines, the \
+            result ends with the value of `after` that returns the next ones.",
         annotations(
             title = "Show the lines of a pattern",
             read_only_hint = true,
@@ -411,11 +416,14 @@ fn run_diff(cache: &Cache, args: &DiffArgs) -> Result<String> {
 }
 
 fn run_show(cache: &Cache, args: &ShowArgs) -> Result<String> {
-    let config = config_with(args.similarity)?;
+    let config = Config {
+        examples_after: args.after.clone(),
+        ..config_with(args.similarity)?
+    };
     let count = args.count.min(MAX_SHOW_LINES);
     let logs = open_logs(&args.files)?;
     let id = normalize_id(&args.id);
-    let examples = match &args.since {
+    let shown = match &args.since {
         Some(since) => cache
             .split(&args.files, logs, since, &config, count)
             .with_context(|| format!("comparing {}", describe(&args.files)))?
@@ -425,31 +433,25 @@ fn run_show(cache: &Cache, args: &ShowArgs) -> Result<String> {
             .with_context(|| format!("reading {}", describe(&args.files)))?
             .examples(&id, count),
     };
-    let mut examples = examples.with_context(|| {
+    let shown = shown.with_context(|| {
         format!("no pattern with id {id}; call `summarize` with the same files to list ids")
     })?;
-    if args.count > MAX_SHOW_LINES {
-        examples.push_str(&more_lines(&examples));
+    let mut text = shown.text;
+    if shown.lines == 0 && args.after.is_some() {
+        text.push_str("(The pattern has no lines after that place.)\n");
     }
-    Ok(examples)
-}
-
-/// What to say below the lines of a pattern when more were asked for than `show` returns, or
-/// nothing if the pattern has no more. The text starts with `[id] 2000x`, the number of all its
-/// lines, or of those since the time.
-fn more_lines(examples: &str) -> String {
-    let count = (examples.split_once("] "))
-        .and_then(|(_, rest)| rest.split_once('x'))
-        .and_then(|(count, _)| count.parse::<usize>().ok());
-    let these = match count {
-        Some(count) if count <= MAX_SHOW_LINES => return String::new(),
-        Some(count) => format!("These are the first {MAX_SHOW_LINES} of {count}"),
-        None => format!("These are the first {MAX_SHOW_LINES} at most"),
-    };
-    format!(
-        "\n({these}: `count` can be at most {MAX_SHOW_LINES}. To see later ones, pass `since` \
-         with a time after these, or read the file itself.)\n"
-    )
+    if let Some(next) = shown.next {
+        let limit = if args.count > MAX_SHOW_LINES {
+            format!("`count` can be at most {MAX_SHOW_LINES}. ")
+        } else {
+            String::new()
+        };
+        text.push_str(&format!(
+            "\n({limit}The pattern has more lines after these. To see them, call `show` again \
+             with `after` set to {next:?}.)\n"
+        ));
+    }
+    Ok(text)
 }
 
 fn run_trace(args: &TraceArgs) -> Result<String> {
@@ -511,18 +513,5 @@ fn these(paths: &[String]) -> &'static str {
     match paths {
         [_] => "this path",
         _ => "the same files",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn more_lines_are_only_announced_if_the_pattern_has_them() {
-        assert_eq!(more_lines("[3fa2c91b] 200x  t INFO GET <*>\n"), "");
-        let since = "[3fa2c91b] 1234x since 2026-12-04 15:30:00Z, 9x before  t INFO GET <*>\n";
-        assert!(more_lines(since).starts_with("\n(These are the first 200 of 1234: `count`"));
-        assert!(more_lines("no count").starts_with("\n(These are the first 200 at most: `count`"));
     }
 }
