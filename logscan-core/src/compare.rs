@@ -113,128 +113,207 @@ pub fn compare<'a>(
     config: &Config,
     opts: &SummaryOptions,
 ) -> Result<Comparison, LogError> {
-    let mut blocks = Blocks::new(logs, config.chunk_lines);
-    let (timeline, split, clusters) = parse_split(&mut blocks, since, config)?;
-    let names = Names::of(blocks.logs());
+    Ok(SplitLogs::read(logs, since, config)?.compare(opts))
+}
 
-    let counted: Vec<Counts> = clusters.iter().map(counts).collect();
-    let total = |slot: usize| counted.iter().map(|n| n.lines[slot]).sum();
-    let period = |from, to, lines| Period {
-        from: timeline.format(from),
-        to: timeline.format(to),
-        // Rounded, or 14:00:00.123 to 14:05:00 would be 4m 59s.
-        seconds: (to.instant() - from.instant() + SECOND / 2) / SECOND,
-        lines,
-    };
-    // A period can be shorter than the log's clock can tell, but not zero.
-    let millis = |from: i64, to: i64| (to - from).max(SECOND) as f64;
-    // A pattern can only appear while its files were written. One may go back much further than
-    // another, because log rotation keeps more of it.
-    let spans = |c: &Cluster| -> Vec<(i64, i64)> {
-        let files = c.places.counts.keys();
-        let spans = files.filter_map(|&file| timeline.files[file]);
-        spans
-            .map(|(first, last)| (first.instant(), last.instant()))
-            .collect()
-    };
-    let length_ratio = |c: &Cluster| {
-        let first = spans(c).iter().map(|(first, _)| *first).min();
-        let last = spans(c).iter().map(|(_, last)| *last).max();
-        millis(split.instant(), last.unwrap_or_default())
-            / millis(first.unwrap_or_default(), split.instant())
-    };
-    let has_history = |c: &Cluster, n: &Counts| {
-        n.before > 0 || spans(c).iter().any(|(first, _)| *first < split.instant())
-    };
-    // Lines of the patterns that could have been written before the time, in both periods.
-    let mut known = [0, 0];
-    for (c, n) in clusters.iter().zip(&counted) {
-        if has_history(c, n) {
-            known[0] += n.lines[0];
-            known[1] += n.lines[1];
-        }
+/// Logs that were parsed, with every pattern counted before and since a time. They can be
+/// compared, and the lines of their patterns shown, without reading them again.
+pub struct SplitLogs {
+    timeline: Timeline,
+    split: Moment,
+    clusters: Vec<Cluster>,
+    names: Option<Names>,
+    notes: Vec<String>,
+    max_examples: usize,
+}
+
+impl SplitLogs {
+    /// Parse the logs. The time is written as for [`compare`], which says when this fails.
+    /// `config.max_examples` is the most lines that [`examples`](Self::examples) can give.
+    pub fn read<'a>(
+        logs: impl Into<Logs<'a>>,
+        since: &str,
+        config: &Config,
+    ) -> Result<Self, LogError> {
+        let mut blocks = Blocks::new(logs, config.chunk_lines);
+        let (timeline, split, clusters) = parse_split(&mut blocks, since, config)?;
+        let mut notes = blocks.logs().notes();
+        notes.extend(timeline.notes.iter().cloned());
+        Ok(SplitLogs {
+            names: Names::of(blocks.logs()),
+            timeline,
+            split,
+            clusters,
+            notes,
+            max_examples: config.max_examples,
+        })
     }
-    // How many times as many other lines there are since the time. `None` if they are too few
-    // to tell.
-    let volume_ratio = |n: &Counts| {
-        let [before, after] = [0, 1].map(|slot| known[slot] - n.lines[slot]);
-        (before >= MIN_OTHER_LINES).then_some(after as f64 / before as f64)
-    };
 
-    let mut new = Vec::new();
-    let mut more_common = Vec::new();
-    let mut no_history = Vec::new();
-    for (c, n) in clusters.iter().zip(&counted) {
-        let Counts { before, after, .. } = *n;
-        if after == 0 {
-            continue;
+    /// The most lines of a pattern that were kept.
+    pub fn max_examples(&self) -> usize {
+        self.max_examples
+    }
+
+    /// Roughly how much memory this takes, in bytes.
+    pub fn memory(&self) -> usize {
+        self.clusters.iter().map(Cluster::memory).sum()
+    }
+
+    /// The patterns that are new or more common since the time.
+    pub fn compare(&self, opts: &SummaryOptions) -> Comparison {
+        let SplitLogs {
+            timeline,
+            clusters,
+            names,
+            ..
+        } = self;
+        let split = self.split;
+
+        let counted: Vec<Counts> = clusters.iter().map(counts).collect();
+        let total = |slot: usize| counted.iter().map(|n| n.lines[slot]).sum();
+        let period = |from, to, lines| Period {
+            from: timeline.format(from),
+            to: timeline.format(to),
+            // Rounded, or 14:00:00.123 to 14:05:00 would be 4m 59s.
+            seconds: (to.instant() - from.instant() + SECOND / 2) / SECOND,
+            lines,
+        };
+        // A period can be shorter than the log's clock can tell, but not zero.
+        let millis = |from: i64, to: i64| (to - from).max(SECOND) as f64;
+        // A pattern can only appear while its files were written. One may go back much further than
+        // another, because log rotation keeps more of it.
+        let spans = |c: &Cluster| -> Vec<(i64, i64)> {
+            let files = c.places.counts.keys();
+            let spans = files.filter_map(|&file| timeline.files[file]);
+            spans
+                .map(|(first, last)| (first.instant(), last.instant()))
+                .collect()
+        };
+        let length_ratio = |c: &Cluster| {
+            let first = spans(c).iter().map(|(first, _)| *first).min();
+            let last = spans(c).iter().map(|(_, last)| *last).max();
+            millis(split.instant(), last.unwrap_or_default())
+                / millis(first.unwrap_or_default(), split.instant())
+        };
+        let has_history = |c: &Cluster, n: &Counts| {
+            n.before > 0 || spans(c).iter().any(|(first, _)| *first < split.instant())
+        };
+        // Lines of the patterns that could have been written before the time, in both periods.
+        let mut known = [0, 0];
+        for (c, n) in clusters.iter().zip(&counted) {
+            if has_history(c, n) {
+                known[0] += n.lines[0];
+                known[1] += n.lines[1];
+            }
         }
-        let is_new = before == 0;
-        let length_ratio = length_ratio(c);
-        let list = if !has_history(c, n) {
-            &mut no_history
-        } else if is_new {
-            &mut new
-        } else {
-            let expected_ratio = length_ratio.max(volume_ratio(n).unwrap_or(0.0));
-            if !is_more_common(before, after, expected_ratio) || !is_more_than(n.peak, after) {
+        // How many times as many other lines there are since the time. `None` if they are too few
+        // to tell.
+        let volume_ratio = |n: &Counts| {
+            let [before, after] = [0, 1].map(|slot| known[slot] - n.lines[slot]);
+            (before >= MIN_OTHER_LINES).then_some(after as f64 / before as f64)
+        };
+
+        let mut new = Vec::new();
+        let mut more_common = Vec::new();
+        let mut no_history = Vec::new();
+        for (c, n) in clusters.iter().zip(&counted) {
+            let Counts { before, after, .. } = *n;
+            if after == 0 {
                 continue;
             }
-            &mut more_common
-        };
-        list.push(Change {
-            id: c.id(),
-            flagged: c.flagged,
-            template: truncate(&c.template_string(), max_chars(c)),
-            location: c.location().map(str::to_string),
-            before,
-            after,
-            ratio: (!is_new).then_some(after as f64 / (before as f64 * length_ratio)),
-            first: c
-                .tally
-                .as_ref()
-                .map(|t| timeline.format(t.first))
-                .unwrap_or_default(),
-            first_line: c.first_line,
-            files: names.as_ref().map(|names| names.pattern(c)),
-            example: c.examples.first().map(|e| short_example(c, e)),
+            let is_new = before == 0;
+            let length_ratio = length_ratio(c);
+            let list = if !has_history(c, n) {
+                &mut no_history
+            } else if is_new {
+                &mut new
+            } else {
+                let expected_ratio = length_ratio.max(volume_ratio(n).unwrap_or(0.0));
+                if !is_more_common(before, after, expected_ratio) || !is_more_than(n.peak, after) {
+                    continue;
+                }
+                &mut more_common
+            };
+            list.push(Change {
+                id: c.id(),
+                flagged: c.flagged,
+                template: truncate(&c.template_string(), max_chars(c)),
+                location: c.location().map(str::to_string),
+                before,
+                after,
+                ratio: (!is_new).then_some(after as f64 / (before as f64 * length_ratio)),
+                first: c
+                    .tally
+                    .as_ref()
+                    .map(|t| timeline.format(t.first))
+                    .unwrap_or_default(),
+                first_line: c.first_line,
+                files: names.as_ref().map(|names| names.pattern(c)),
+                example: c.examples.first().map(|e| short_example(c, e)),
+            });
+        }
+        // Stable sorts: `clusters` is ordered by count.
+        for list in [&mut new, &mut no_history] {
+            list.sort_by_key(|c| (!c.flagged, std::cmp::Reverse(c.after)));
+        }
+        more_common.sort_by(|a, b| {
+            let ratio = |c: &Change| c.ratio.unwrap_or_default();
+            (!a.flagged)
+                .cmp(&!b.flagged)
+                .then(ratio(b).total_cmp(&ratio(a)))
         });
-    }
-    // Stable sorts: `clusters` is ordered by count.
-    for list in [&mut new, &mut no_history] {
-        list.sort_by_key(|c| (!c.flagged, std::cmp::Reverse(c.after)));
-    }
-    more_common.sort_by(|a, b| {
-        let ratio = |c: &Change| c.ratio.unwrap_or_default();
-        (!a.flagged)
-            .cmp(&!b.flagged)
-            .then(ratio(b).total_cmp(&ratio(a)))
-    });
 
-    let found = new.len() + more_common.len();
-    let no_history_patterns = no_history.len();
-    let files = names.map(|names| names.files(&clusters, opts.max_tokens));
-    let mut notes = blocks.logs().notes();
-    notes.extend(timeline.notes.iter().cloned());
-    // The first lines, headings and the note on what was left out.
-    let headings = if no_history.is_empty() { 380 } else { 500 };
-    let header_cost = tokens(headings + render_files(files.as_ref(), &notes).len());
-    let budget = opts.max_tokens.saturating_sub(header_cost);
-    let mut spent = 0;
-    let [new, more_common, no_history] = pick([new, more_common, no_history], budget, &mut spent);
-    Ok(Comparison {
-        before: period(timeline.first, split, total(0)),
-        after: period(split, timeline.last, total(1)),
-        total_patterns: clusters.len(),
-        omitted_patterns: found - new.len() - more_common.len(),
-        new,
-        more_common,
-        no_history,
-        no_history_patterns,
-        estimated_tokens: spent + header_cost,
-        files,
-        notes,
-    })
+        let found = new.len() + more_common.len();
+        let no_history_patterns = no_history.len();
+        let files = names
+            .as_ref()
+            .map(|names| names.files(clusters, opts.max_tokens));
+        let notes = self.notes.clone();
+        // The first lines, headings and the note on what was left out.
+        let headings = if no_history.is_empty() { 380 } else { 500 };
+        let header_cost = tokens(headings + render_files(files.as_ref(), &notes).len());
+        let budget = opts.max_tokens.saturating_sub(header_cost);
+        let mut spent = 0;
+        let [new, more_common, no_history] =
+            pick([new, more_common, no_history], budget, &mut spent);
+        Comparison {
+            before: period(timeline.first, split, total(0)),
+            after: period(split, timeline.last, total(1)),
+            total_patterns: clusters.len(),
+            omitted_patterns: found - new.len() - more_common.len(),
+            new,
+            more_common,
+            no_history,
+            no_history_patterns,
+            estimated_tokens: spent + header_cost,
+            files,
+            notes,
+        }
+    }
+
+    /// Raw lines of one pattern since the time, `count` of them at most and no more than were
+    /// kept. `None` if no pattern has that id.
+    pub fn examples(&self, id: &str, count: usize) -> Option<String> {
+        let c = self.clusters.iter().find(|c| c.id() == id)?;
+        let c = &c.with_examples(count);
+        let Counts { before, after, .. } = counts(c);
+        let mut out = format!(
+            "[{}] {after}x since {}, {before}x before  {}\n",
+            c.id(),
+            self.timeline.format(self.split),
+            c.template_string(),
+        );
+        write_location(&mut out, c.location());
+        if let Some(names) = &self.names {
+            out.push_str(&names.render_counts(c));
+            out.push_str("\n\n");
+            names.write_examples(&mut out, c);
+        } else {
+            out.push('\n');
+            write_raw(&mut out, &c.examples);
+        }
+        Some(out)
+    }
 }
 
 /// Parse a log and count every pattern before and since a time.
@@ -486,28 +565,7 @@ pub fn examples_since<'a>(
     since: &str,
     config: &Config,
 ) -> Result<Option<String>, LogError> {
-    let mut blocks = Blocks::new(logs, config.chunk_lines);
-    let (timeline, split, clusters) = parse_split(&mut blocks, since, config)?;
-    let names = Names::of(blocks.logs());
-    Ok(clusters.iter().find(|c| c.id() == id).map(|c| {
-        let Counts { before, after, .. } = counts(c);
-        let mut out = format!(
-            "[{}] {after}x since {}, {before}x before  {}\n",
-            c.id(),
-            timeline.format(split),
-            c.template_string(),
-        );
-        write_location(&mut out, c.location());
-        if let Some(names) = &names {
-            out.push_str(&names.render_counts(c));
-            out.push_str("\n\n");
-            names.write_examples(&mut out, c);
-        } else {
-            out.push('\n');
-            write_raw(&mut out, &c.examples);
-        }
-        out
-    }))
+    Ok(SplitLogs::read(logs, since, config)?.examples(id, config.max_examples))
 }
 
 #[cfg(test)]
@@ -828,5 +886,31 @@ mod tests {
         ] {
             assert!(text.contains(expected), "{expected:?} not in\n{text}");
         }
+    }
+
+    #[test]
+    fn a_log_split_once_gives_the_same_comparison_and_lines_as_reading_it_again() {
+        let config = |max_examples| Config {
+            chunk_lines: 500,
+            max_examples,
+            ..Config::default()
+        };
+        let log = || Cursor::new(deploy_log());
+        let split = SplitLogs::read(log(), "2026-12-04 12:00", &config(10)).unwrap();
+        assert_eq!(split.max_examples(), 10);
+
+        let opts = SummaryOptions::default();
+        let again = compare(log(), "2026-12-04 12:00", &config(3), &opts).unwrap();
+        let json = |comparison: &Comparison| serde_json::to_string(comparison).unwrap();
+        assert_eq!(json(&split.compare(&opts)), json(&again));
+
+        let ids = again.new.iter().chain(&again.more_common).map(|c| &c.id);
+        for id in ids {
+            for count in [1, 3] {
+                let again = examples_since(log(), id, "2026-12-04 12:00", &config(count));
+                assert_eq!(split.examples(id, count), again.unwrap(), "{count} of {id}");
+            }
+        }
+        assert_eq!(split.examples("00000000", 3), None);
     }
 }

@@ -214,6 +214,23 @@ impl Cluster {
     }
 
     /// Add up two clusters with the same template.
+    /// The same with only the first examples.
+    pub(crate) fn with_examples(&self, count: usize) -> Cluster {
+        let mut c = self.clone();
+        c.examples.truncate(count);
+        c.places.examples.truncate(count);
+        c
+    }
+
+    /// Roughly how much memory the cluster takes, in bytes.
+    pub(crate) fn memory(&self) -> usize {
+        let texts = self.template.iter().chain(&self.examples);
+        size_of::<Cluster>()
+            + texts
+                .map(|text| text.len() + size_of::<String>())
+                .sum::<usize>()
+    }
+
     fn merge(&mut self, other: Cluster, max_examples: usize) {
         self.count += other.count;
         self.lines += other.lines;

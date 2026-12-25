@@ -523,9 +523,80 @@ pub fn summarize_logs<'a>(
     config: &Config,
     opts: &SummaryOptions,
 ) -> io::Result<Summary> {
-    let mut blocks = Blocks::new(logs, config.chunk_lines);
-    let clusters = parse_logs(&mut blocks, config)?;
-    Ok(summarize_blocks(&blocks, &clusters, None, opts))
+    Ok(ParsedLogs::read(logs, config)?.summarize(opts))
+}
+
+/// Logs that were parsed. They can be summarized, and the lines of their patterns shown, without
+/// reading them again.
+pub struct ParsedLogs {
+    clusters: Vec<Cluster>,
+    about: About,
+    max_examples: usize,
+}
+
+/// What a summary needs to know of the logs apart from their patterns.
+struct About {
+    names: Option<Names>,
+    notes: Vec<String>,
+    total_bytes: u64,
+}
+
+impl About {
+    fn of(blocks: &Blocks) -> Self {
+        About {
+            names: Names::of(blocks.logs()),
+            notes: blocks.logs().notes(),
+            total_bytes: blocks.total_bytes(),
+        }
+    }
+}
+
+impl ParsedLogs {
+    /// Parse the logs, which are never loaded into memory. `config.max_examples` is the most
+    /// lines that [`examples`](Self::examples) can give.
+    pub fn read<'a>(logs: impl Into<Logs<'a>>, config: &Config) -> io::Result<Self> {
+        let mut blocks = Blocks::new(logs, config.chunk_lines);
+        let clusters = parse_logs(&mut blocks, config)?;
+        Ok(ParsedLogs {
+            about: About::of(&blocks),
+            clusters,
+            max_examples: config.max_examples,
+        })
+    }
+
+    /// The most lines of a pattern that were kept.
+    pub fn max_examples(&self) -> usize {
+        self.max_examples
+    }
+
+    /// Roughly how much memory this takes, in bytes.
+    pub fn memory(&self) -> usize {
+        self.clusters.iter().map(Cluster::memory).sum()
+    }
+
+    pub fn summarize(&self, opts: &SummaryOptions) -> Summary {
+        summarize_blocks(&self.about, &self.clusters, None, opts)
+    }
+
+    /// Raw lines of one pattern, `count` of them at most and no more than were kept. `None` if
+    /// no pattern has that id.
+    pub fn examples(&self, id: &str, count: usize) -> Option<String> {
+        let c = self.clusters.iter().find(|c| c.id() == id)?;
+        let c = &c.with_examples(count);
+        let Some(names) = &self.about.names else {
+            return Some(render_examples(c));
+        };
+        let mut out = format!("[{id}] {}x  {}\n", c.count, c.template_string());
+        write_location(&mut out, c.location());
+        out.push_str(&format!(
+            "first seen at line {} of {}\n{}\n\n",
+            c.first_line,
+            names.pattern(c).first,
+            names.render_counts(c)
+        ));
+        names.write_examples(&mut out, c);
+        Some(out)
+    }
 }
 
 /// Parse a log and summarize it, with the times at which each pattern was written.
@@ -552,16 +623,21 @@ pub fn summarize_with_times<'a>(
         counts_seconds: buckets.width / SECOND,
     };
     let times = Some((log_times, &timeline));
-    Ok(summarize_blocks(&blocks, &clusters, times, opts))
+    Ok(summarize_blocks(
+        &About::of(&blocks),
+        &clusters,
+        times,
+        opts,
+    ))
 }
 
 fn summarize_blocks(
-    blocks: &Blocks,
+    about: &About,
     clusters: &[Cluster],
     times: Option<(LogTimes, &Timeline)>,
     opts: &SummaryOptions,
 ) -> Summary {
-    let names = Names::of(blocks.logs());
+    let names = about.names.as_ref();
     let total: u64 = clusters.iter().map(|c| c.lines).sum();
     let patterns = clusters
         .iter()
@@ -574,10 +650,10 @@ fn summarize_blocks(
                     last: timeline.format(t.last),
                     counts: t.counts(),
                 }),
-            ..to_pattern(c, total, names.as_ref())
+            ..to_pattern(c, total, names)
         })
         .collect();
-    let mut notes = blocks.logs().notes();
+    let mut notes = about.notes.clone();
     if let Some((_, timeline)) = &times {
         notes.extend(timeline.notes.iter().cloned());
     }
@@ -587,7 +663,7 @@ fn summarize_blocks(
         notes,
     };
     Summary {
-        total_bytes: blocks.total_bytes(),
+        total_bytes: about.total_bytes,
         ..pick(patterns, total, source, opts)
     }
 }
@@ -1023,24 +1099,7 @@ pub fn examples<'a>(
     id: &str,
     config: &Config,
 ) -> io::Result<Option<String>> {
-    let mut blocks = Blocks::new(logs, config.chunk_lines);
-    let clusters = parse_logs(&mut blocks, config)?;
-    let Some(c) = clusters.iter().find(|c| c.id() == id) else {
-        return Ok(None);
-    };
-    let Some(names) = Names::of(blocks.logs()) else {
-        return Ok(Some(render_examples(c)));
-    };
-    let mut out = format!("[{id}] {}x  {}\n", c.count, c.template_string());
-    write_location(&mut out, c.location());
-    out.push_str(&format!(
-        "first seen at line {} of {}\n{}\n\n",
-        c.first_line,
-        names.pattern(c).first,
-        names.render_counts(c)
-    ));
-    names.write_examples(&mut out, c);
-    Ok(Some(out))
+    Ok(ParsedLogs::read(logs, config)?.examples(id, config.max_examples))
 }
 
 /// Lines to print of one stack trace. The end is often the server that called the program.
@@ -1707,5 +1766,39 @@ mod tests {
         let text = render_text(&s);
         let others = format!("lines  in {} other files\n", 300 - list.len());
         assert!(text.contains(&others), "{text}");
+    }
+
+    #[test]
+    fn a_parsed_log_gives_the_same_summary_and_lines_as_reading_it_again() {
+        let job = |name: &str, n: usize| -> String {
+            (0..n)
+                .map(|i| format!("2026-12-04 08:00:{:02} INFO {name} job {i} done\n", i % 60))
+                .collect()
+        };
+        let files = [
+            ("logs/api.log", job("api", 2_000) + "ERROR disk full\n"),
+            ("logs/web.log", job("web", 1_200) + "ERROR disk full\n"),
+        ];
+        let config = |max_examples| Config {
+            chunk_lines: 500,
+            max_examples,
+            ..Config::default()
+        };
+        let parsed = ParsedLogs::read(logs(&files), &config(10)).unwrap();
+        assert_eq!(parsed.max_examples(), 10);
+
+        let opts = SummaryOptions::default();
+        let again = summarize_logs(logs(&files), &config(3), &opts).unwrap();
+        let json = |summary: &Summary| serde_json::to_string(summary).unwrap();
+        assert_eq!(json(&parsed.summarize(&opts)), json(&again));
+
+        let ids = again.frequent.iter().chain(&again.rare).map(|p| &p.id);
+        for id in ids {
+            for count in [1, 3] {
+                let again = examples(logs(&files), id, &config(count)).unwrap();
+                assert_eq!(parsed.examples(id, count), again, "{count} of {id}");
+            }
+        }
+        assert_eq!(parsed.examples("00000000", 3), None);
     }
 }

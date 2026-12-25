@@ -94,6 +94,15 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 
 The agent sees the same text as the [command line](analyze-large-log-files.md) prints, and the ids work in both.
 
+## Why the second call is fast
+
+`summarize` reads every line of the logs, which takes a second or two for 200 MB. The server keeps the patterns it found, so a `show` afterwards answers at once, and so does another `summarize` with a different `max_tokens`. The same goes for `diff` and a `show` with the same `since`.
+
+- **A log that changed is read again.** The patterns are only used again if every file still has the same size and time of change.
+- **More than 5 lines** of a pattern are not kept. A `show` with a higher `count` reads the logs once more, and keeps that many lines for the calls after it.
+- **Not kept:** `summarize` with `times`, and `trace`.
+- The server keeps the logs of the last 4 calls, and at most 256 MB. Nothing is written to disk, and all of it is gone when the server stops.
+
 ## Let the agent check a deploy
 
 With `watch`, the agent can make a change and then tell you which errors it caused:
