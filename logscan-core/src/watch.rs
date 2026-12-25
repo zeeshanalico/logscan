@@ -88,6 +88,10 @@ pub struct NewPattern {
     /// latest entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub surge: Option<Surge>,
+    /// Tells apart the kinds that were new. [`Repeat::kind`] refers to it. It means nothing for a
+    /// surge.
+    #[serde(skip)]
+    pub kind: usize,
     #[serde(skip)]
     text: (String, Option<String>),
     /// The whole entry.
@@ -104,6 +108,17 @@ pub struct Surge {
     pub per_minute_before: f64,
 }
 
+/// More entries of a kind that was reported as new.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Repeat {
+    /// The [`NewPattern::kind`] that these entries have.
+    pub kind: usize,
+    pub count: u64,
+    /// The log and line of the latest one.
+    pub file: Option<String>,
+    pub line: usize,
+}
+
 impl NewPattern {
     fn new(c: &Cluster, entry: &Entry) -> Self {
         let example = c.examples.first().map_or("", String::as_str);
@@ -115,6 +130,7 @@ impl NewPattern {
             example: short_example(c, example),
             location: c.location().map(str::to_string),
             surge: None,
+            kind: 0,
             text: rare_text(c),
             lines: entry.lines.clone(),
         }
@@ -199,6 +215,15 @@ pub struct Watcher {
     last_minute: Option<u64>,
     /// Until `BACKLOG` after this, what is added may have been written long before.
     backlog: Backlog,
+    /// How many kinds were reported as new.
+    kinds: usize,
+    /// Those that the clusters of `drain` are, by their position.
+    kind_of: HashMap<usize, usize>,
+    /// For each of them, the entries after the first one that nobody asked for yet, and the line of
+    /// the latest.
+    repeats: HashMap<usize, (u64, usize)>,
+    /// Lines that were added after what the log had before.
+    added_lines: u64,
 }
 
 struct Line {
@@ -224,6 +249,8 @@ struct Entry {
     added: Added,
     /// A surge was reported for its kind until then.
     surge: Option<Instant>,
+    /// It was reported as the first entry of this kind.
+    kind: Option<usize>,
 }
 
 /// When an entry was added to the log.
@@ -315,6 +342,10 @@ impl Watcher {
             minutes: 0,
             last_minute: None,
             backlog: Backlog::AtStart,
+            kinds: 0,
+            kind_of: HashMap::new(),
+            repeats: HashMap::new(),
+            added_lines: 0,
         }
     }
 
@@ -396,6 +427,37 @@ impl Watcher {
         self.line
     }
 
+    /// Lines that were added after what the log had before, in all of its files.
+    pub fn added_lines(&self) -> u64 {
+        self.added_lines
+    }
+
+    /// When the oldest of the added lines came that [`Watcher::new_patterns`] has not read yet.
+    pub fn unread_since(&self) -> Option<Instant> {
+        let waiting = self.waiting.iter().find(|line| !line.known);
+        let unfinished = (self.input.changed).filter(|_| !self.is_old && self.input.has_rest());
+        waiting
+            .map(|line| line.at)
+            .into_iter()
+            .chain(unfinished)
+            .min()
+    }
+
+    /// Entries since the last call that are of a kind that was reported before, or their first one
+    /// was reported since then.
+    pub fn repeats(&mut self) -> Vec<Repeat> {
+        let mut repeats: Vec<Repeat> = (self.repeats.drain())
+            .map(|(kind, (count, line))| Repeat {
+                kind,
+                count,
+                file: None,
+                line,
+            })
+            .collect();
+        repeats.sort_by_key(|r| r.kind);
+        repeats
+    }
+
     /// The new kinds of errors since the last call. An error is not in here before it is a second
     /// old, so call this often, also when nothing was added.
     pub fn new_patterns(&mut self, now: Instant) -> Vec<NewPattern> {
@@ -438,6 +500,9 @@ impl Watcher {
     }
 
     fn wait(&mut self, lines: Vec<String>, at: Instant, known: bool) {
+        if !known {
+            self.added_lines += lines.len() as u64;
+        }
         for text in lines {
             self.line += 1;
             self.waiting.push_back(Line {
@@ -463,6 +528,7 @@ impl Watcher {
         let mut found = Vec::new();
         let Some(mut kept) = self.kept.take() else {
             let added = self.add_all(&mut new, &mut found);
+            self.count_repeats(&new, &added, 0);
             self.find_surges(&mut new, &added, &mut found);
             return found;
         };
@@ -474,7 +540,9 @@ impl Watcher {
         }
         let is_last_look = kept.entries.len() >= LAST_LOOK || kept.bytes >= MAX_KEPT_BYTES;
         let added = if kept.entries.len() < kept.next_look && !is_last_look {
-            self.add_all(&mut kept.entries[start..], &mut found)
+            let added = self.add_all(&mut kept.entries[start..], &mut found);
+            self.count_repeats(&kept.entries[start..], &added, 0);
+            added
         } else {
             kept.next_look = kept.entries.len() * 2;
             let lines = kept.entries.iter().flat_map(|e| &e.lines);
@@ -482,6 +550,8 @@ impl Watcher {
             let header = Header::detect(&Sample::of(&text), self.config.prefix_depth);
             self.drain = Drain::with_header(self.config.clone(), Arc::new(header));
             self.rates.clear();
+            self.kind_of.clear();
+            let first_kind = self.kinds;
             let mut added = vec![None; kept.entries.len()];
             for known in [true, false] {
                 for (i, entry) in kept.entries.iter_mut().enumerate() {
@@ -491,7 +561,11 @@ impl Watcher {
                 }
             }
             found.sort_by_key(|p| p.line);
-            added.split_off(start)
+            // Of a kind that was missed until now, all entries count.
+            self.count_repeats(&kept.entries[..start], &added[..start], first_kind);
+            let added = added.split_off(start);
+            self.count_repeats(&kept.entries[start..], &added, 0);
+            added
         };
         self.find_surges(&mut kept.entries[start..], &added, &mut found);
         if !is_last_look {
@@ -553,15 +627,44 @@ impl Watcher {
         rate.surge = rate.surge.max(entry.surge);
         if is_new && !entry.known && self.is_wanted(cluster) {
             entry.known = true;
-            found.push(NewPattern::new(cluster, entry));
+            entry.kind = Some(self.kinds);
+            found.push(NewPattern {
+                kind: self.kinds,
+                ..NewPattern::new(cluster, entry)
+            });
+            self.kinds += 1;
+        }
+        if let Some(kind) = entry.kind {
+            self.kind_of.entry(i).or_insert(kind);
         }
         Some(i)
+    }
+
+    /// Count the entries of kinds from `first_kind` on, except the first one of each. `added` has
+    /// the positions of their clusters.
+    fn count_repeats(&mut self, entries: &[Entry], added: &[Option<usize>], first_kind: usize) {
+        for (entry, i) in entries.iter().zip(added) {
+            let kind = i.and_then(|i| self.kind_of.get(&i));
+            if let Some(&kind) = kind.filter(|kind| **kind >= first_kind) {
+                if entry.kind.is_none() {
+                    let (count, line) = self.repeats.entry(kind).or_default();
+                    *count += 1;
+                    *line = entry.number;
+                }
+            }
+        }
     }
 
     /// Does this log already have such an entry? It is from the log of `drain`.
     fn knows(&self, lines: &[&str], drain: &Drain) -> bool {
         let mut drains = [Some(&self.drain), self.old.as_ref()].into_iter().flatten();
-        drains.any(|d| d.knows(lines, drain))
+        drains.any(|d| d.find_like(lines, drain).is_some())
+    }
+
+    /// The kind of such an entry, if it was reported as new in this log.
+    fn kind_like(&self, lines: &[&str], drain: &Drain) -> Option<usize> {
+        let i = self.drain.find_like(lines, drain)?;
+        self.kind_of.get(&i).copied()
     }
 
     fn is_wanted(&self, c: &Cluster) -> bool {
@@ -628,6 +731,12 @@ pub struct WatchGroup {
     config: Config,
     all: bool,
     logs: Vec<(Option<String>, Watcher)>,
+    /// How many kinds were reported as new.
+    kinds: usize,
+    /// Which of them the kinds of each log are, by the position of the log and its own number.
+    kind_of: HashMap<(usize, usize), usize>,
+    /// Entries of a kind that was reported for another log.
+    elsewhere: Vec<Repeat>,
 }
 
 impl WatchGroup {
@@ -637,6 +746,9 @@ impl WatchGroup {
             config,
             all,
             logs: Vec::new(),
+            kinds: 0,
+            kind_of: HashMap::new(),
+            elsewhere: Vec::new(),
         }
     }
 
@@ -657,6 +769,32 @@ impl WatchGroup {
         self.each(|watcher| watcher.new_patterns(now))
     }
 
+    /// Like [`Watcher::repeats`], for all logs. One kind can be in here more than once.
+    pub fn repeats(&mut self) -> Vec<Repeat> {
+        let mut repeats = mem::take(&mut self.elsewhere);
+        for (i, (name, watcher)) in self.logs.iter_mut().enumerate() {
+            for mut repeat in watcher.repeats() {
+                // Without a kind, another log had it from the start.
+                if let Some(&kind) = self.kind_of.get(&(i, repeat.kind)) {
+                    repeat.kind = kind;
+                    repeat.file.clone_from(name);
+                    repeats.push(repeat);
+                }
+            }
+        }
+        repeats
+    }
+
+    /// Like [`Watcher::added_lines`], for all logs.
+    pub fn added_lines(&self) -> u64 {
+        self.logs.iter().map(|(_, w)| w.added_lines()).sum()
+    }
+
+    /// Like [`Watcher::unread_since`], for all logs.
+    pub fn unread_since(&self) -> Option<Instant> {
+        self.logs.iter().filter_map(|(_, w)| w.unread_since()).min()
+    }
+
     /// Like [`Watcher::finish`], for all logs.
     pub fn finish(mut self, now: Instant) -> Vec<NewPattern> {
         self.each(|watcher| watcher.read_all(now))
@@ -666,19 +804,45 @@ impl WatchGroup {
         let mut found = Vec::new();
         for i in 0..self.logs.len() {
             for mut pattern in read(&mut self.logs[i].1) {
-                let lines: Vec<&str> = pattern.lines.iter().map(String::as_str).collect();
-                let drain = &self.logs[i].1.drain;
-                let mut others = (self.logs.iter().enumerate()).filter(|(j, _)| *j != i);
-                if pattern.surge.is_none()
-                    && others.any(|(_, (_, other))| other.knows(&lines, drain))
-                {
+                pattern.file.clone_from(&self.logs[i].0);
+                if pattern.surge.is_none() && !self.is_new(i, &mut pattern) {
                     continue;
                 }
-                pattern.file.clone_from(&self.logs[i].0);
                 found.push(pattern);
             }
         }
         found
+    }
+
+    /// Is what is new in the `i`th log new in all of them? Sets its kind.
+    fn is_new(&mut self, i: usize, pattern: &mut NewPattern) -> bool {
+        let lines: Vec<&str> = pattern.lines.iter().map(String::as_str).collect();
+        let drain = &self.logs[i].1.drain;
+        let known: Vec<(usize, &Watcher)> = (self.logs.iter().enumerate())
+            .filter(|(j, (_, other))| *j != i && other.knows(&lines, drain))
+            .map(|(j, (_, other))| (j, other))
+            .collect();
+        let own = (i, pattern.kind);
+        if known.is_empty() {
+            pattern.kind = self.kinds;
+            self.kind_of.insert(own, self.kinds);
+            self.kinds += 1;
+            return true;
+        }
+        let kind = known.iter().find_map(|(j, other)| {
+            let kind = other.kind_like(&lines, drain)?;
+            self.kind_of.get(&(*j, kind)).copied()
+        });
+        if let Some(kind) = kind {
+            self.kind_of.insert(own, kind);
+            self.elsewhere.push(Repeat {
+                kind,
+                count: 1,
+                file: pattern.file.clone(),
+                line: pattern.line,
+            });
+        }
+        false
     }
 }
 
@@ -709,6 +873,7 @@ fn entries(mut lines: Vec<Line>) -> Vec<(Entry, Option<Instant>)> {
             known: line.known,
             added: Added::Unknown,
             surge: None,
+            kind: None,
         };
         entries.push((entry, (!line.known).then_some(line.at)));
     }
@@ -775,6 +940,10 @@ impl Lines {
         self.searched = 0;
         let skip = usize::from(mem::take(&mut self.skip_rest));
         text.lines().skip(skip).map(str::to_string).collect()
+    }
+
+    fn has_rest(&self) -> bool {
+        !self.bytes.is_empty()
     }
 
     fn detect(&mut self) -> Encoding {
@@ -1279,5 +1448,58 @@ Exception in thread \"main\" java.lang.IllegalStateException: no order 7
         let mut test = Test::after(history(100));
         test.watcher.next_file(test.now);
         assert!(test.new_after(history(100).repeat(3)).is_empty());
+    }
+
+    #[test]
+    fn entries_of_a_reported_kind_are_counted() {
+        let mut test = Test::after("ERROR old 1\n");
+        test.add("ERROR old 2\nERROR disk full\nERROR disk full\n");
+        let new = test.watcher.new_patterns(test.now + SETTLE);
+        assert_eq!(new.len(), 1);
+        let count = |test: &mut Test| -> Vec<(usize, u64, usize)> {
+            let repeats = test.watcher.repeats();
+            repeats.iter().map(|r| (r.kind, r.count, r.line)).collect()
+        };
+        assert_eq!(count(&mut test), [(new[0].kind, 1, 4)]);
+        assert_eq!(count(&mut test), []);
+
+        // Everything is grouped again when there are more lines, but only new ones count.
+        test.now += SETTLE;
+        let more: String = (0..60).map(|i| format!("INFO job {i} done\n")).collect();
+        assert!(test.new_after(more + "ERROR disk full\n").is_empty());
+        assert_eq!(count(&mut test), [(new[0].kind, 1, 65)]);
+    }
+
+    #[test]
+    fn a_reported_error_is_counted_in_all_logs() {
+        let now = Instant::now();
+        let mut group = group(&["", "", "ERROR lost\n"], now);
+        group.log(0).add(b"ERROR disk full\n", now);
+        let new = group.new_patterns(now + SETTLE);
+        assert_eq!(new.len(), 1);
+        assert!(group.repeats().is_empty());
+
+        let now = now + SETTLE;
+        group.log(1).add(b"ERROR disk full\nERROR disk full\n", now);
+        // That one is old, so it is not a repeat.
+        group.log(1).add(b"ERROR lost\nERROR lost\n", now);
+        assert!(group.new_patterns(now + SETTLE).is_empty());
+        let repeats = group.repeats();
+        assert!(repeats.iter().all(|r| r.kind == new[0].kind));
+        assert_eq!(repeats.iter().map(|r| r.count).sum::<u64>(), 2);
+        assert_eq!(repeats[0].file.as_deref(), Some("1.log"));
+    }
+
+    #[test]
+    fn lines_are_unread_until_they_are_settled() {
+        let mut test = Test::after("INFO started");
+        assert_eq!(test.watcher.unread_since(), None);
+        let start = test.now;
+        test.add("\nERROR lost\n");
+        assert_eq!(test.watcher.unread_since(), Some(start));
+        assert_eq!(test.wait(1_000).len(), 1);
+        assert_eq!(test.watcher.unread_since(), None);
+        test.add("ERROR half a li");
+        assert_eq!(test.watcher.unread_since(), Some(test.now));
     }
 }

@@ -748,7 +748,7 @@ pub(crate) fn truncate(s: &str, max_chars: usize) -> String {
 }
 
 /// Group digits with commas: 1234567 -> "1,234,567".
-pub(crate) fn group_digits(n: u64) -> String {
+pub fn group_digits(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
