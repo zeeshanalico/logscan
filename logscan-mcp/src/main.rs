@@ -23,6 +23,22 @@ const INSTRUCTIONS: &str = "Compress large log files into a few patterns. Call `
     something broke after a known time, such as a deploy, call `diff` to see what changed. To \
     see what happened to one request, call `trace` with its id.";
 
+/// `show` returns at most this many lines, however many are asked for. A pattern can have
+/// millions, and a tool result of that size is of no use to an agent.
+const MAX_SHOW_LINES: usize = 200;
+
+const USAGE: &str = "MCP server that lets AI agents summarize huge logs with logscan.
+
+Usage: logscan-mcp [OPTIONS]
+
+It takes no arguments. An MCP client starts it and talks to it over stdin and stdout, so there
+is nothing to type here. Add it to a client as a stdio server with the command `logscan-mcp`.
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+";
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SummarizeArgs {
@@ -75,7 +91,7 @@ struct ShowArgs {
     files: Vec<String>,
     /// Pattern id printed by `summarize` or `diff`, e.g. 3fa2c91b.
     id: String,
-    /// Number of example lines.
+    /// Number of example lines, at most 200. A stack trace counts as one.
     #[serde(default = "default_count")]
     count: usize,
     /// Show only lines since this time, written like for `diff`.
@@ -162,7 +178,8 @@ impl LogscanServer {
     #[tool(
         description = "Compare log files before and after a time, such as a deploy or the start \
             of an incident. Returns the patterns that are new or clearly more common since then, \
-            errors first, with an example line. The logs need timestamps.",
+            errors first, with an example line. Patterns of a file that starts at that time or later \
+            are listed apart, as ones with no history. The logs need timestamps.",
         annotations(
             title = "Compare logs before and after a time",
             read_only_hint = true,
@@ -176,7 +193,8 @@ impl LogscanServer {
 
     #[tool(
         description = "Show the first raw log lines, or whole stack traces, that match one pattern id \
-            from `summarize` or `diff`.",
+            from `summarize` or `diff`: 5 of them, or `count`, which can be at most 200. With \
+            `since`, they are the first ones since that time.",
         annotations(
             title = "Show the lines of a pattern",
             read_only_hint = true,
@@ -220,8 +238,30 @@ impl ServerHandler for LogscanServer {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    // Checked before the server starts, which would wait for a client that is not there.
+    if let Some(argument) = std::env::args_os().nth(1) {
+        match argument.to_str() {
+            Some("--version" | "-V") => {
+                println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+            }
+            Some("--help" | "-h") => print!("{USAGE}"),
+            _ => {
+                let argument = argument.to_string_lossy();
+                eprintln!(
+                    "error: unexpected argument '{argument}'. logscan-mcp takes none.\n\n\
+                     For more information, try '--help'."
+                );
+                std::process::exit(2);
+            }
+        }
+        return Ok(());
+    }
+
     LogscanServer.serve(stdio()).await?.waiting().await?;
-    Ok(())
+    // The client is gone, and rmcp has waited five seconds for answers that were nearly done. No
+    // one waits for what is still being parsed. Returning would wait until those threads are
+    // done, which can take minutes. They only read files.
+    std::process::exit(0)
 }
 
 /// Parsing is CPU-heavy, so keep it off the thread that serves the protocol.
@@ -279,7 +319,7 @@ fn run_diff(args: &DiffArgs) -> Result<String> {
 
 fn run_show(args: &ShowArgs) -> Result<String> {
     let config = Config {
-        max_examples: args.count,
+        max_examples: args.count.min(MAX_SHOW_LINES),
         ..config_with(args.similarity)?
     };
     let logs = open_logs(&args.files)?;
@@ -290,9 +330,31 @@ fn run_show(args: &ShowArgs) -> Result<String> {
         None => examples(logs, &id, &config)
             .with_context(|| format!("reading {}", describe(&args.files)))?,
     };
-    examples.with_context(|| {
+    let mut examples = examples.with_context(|| {
         format!("no pattern with id {id}; call `summarize` with the same files to list ids")
-    })
+    })?;
+    if args.count > MAX_SHOW_LINES {
+        examples.push_str(&more_lines(&examples));
+    }
+    Ok(examples)
+}
+
+/// What to say below the lines of a pattern when more were asked for than `show` returns, or
+/// nothing if the pattern has no more. The text starts with `[id] 2000x`, the number of all its
+/// lines, or of those since the time.
+fn more_lines(examples: &str) -> String {
+    let count = (examples.split_once("] "))
+        .and_then(|(_, rest)| rest.split_once('x'))
+        .and_then(|(count, _)| count.parse::<usize>().ok());
+    let these = match count {
+        Some(count) if count <= MAX_SHOW_LINES => return String::new(),
+        Some(count) => format!("These are the first {MAX_SHOW_LINES} of {count}"),
+        None => format!("These are the first {MAX_SHOW_LINES} at most"),
+    };
+    format!(
+        "\n({these}: `count` can be at most {MAX_SHOW_LINES}. To see later ones, pass `since` \
+         with a time after these, or read the file itself.)\n"
+    )
 }
 
 fn run_trace(args: &TraceArgs) -> Result<String> {
@@ -354,5 +416,18 @@ fn these(paths: &[String]) -> &'static str {
     match paths {
         [_] => "this path",
         _ => "the same files",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn more_lines_are_only_announced_if_the_pattern_has_them() {
+        assert_eq!(more_lines("[3fa2c91b] 200x  t INFO GET <*>\n"), "");
+        let since = "[3fa2c91b] 1234x since 2026-12-04 15:30:00Z, 9x before  t INFO GET <*>\n";
+        assert!(more_lines(since).starts_with("\n(These are the first 200 of 1234: `count`"));
+        assert!(more_lines("no count").starts_with("\n(These are the first 200 at most: `count`"));
     }
 }

@@ -5,7 +5,7 @@
 
 use std::cmp::Reverse;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Seek, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{bail, Context, Result};
 use logscan_core::{Config, NewPattern, WatchGroup};
 use same_file::Handle;
+
+use crate::input;
 
 /// How often to look for new lines.
 const INTERVAL: Duration = Duration::from_millis(200);
@@ -26,20 +28,16 @@ const MAX_FILES: usize = 100;
 const DELETED: Duration = Duration::from_secs(60);
 /// Look at this much of a file to find out if it is text.
 const HEAD_BYTES: u64 = 8 << 10;
+/// Remember this much of the start of a file, and of what was last read of it.
+const MARK_BYTES: u64 = 256;
 
 /// What a pipe gave: the position of its log, and what was read, or `None` at its end.
 type Piped = (usize, io::Result<Option<Vec<u8>>>);
 
 pub fn run(paths: &[PathBuf], config: Config, all: bool, json: bool) -> Result<()> {
     let (sender, receiver) = sync_channel(4);
-    let mut logs = Watched {
-        group: WatchGroup::new(config, all),
-        files: Vec::new(),
-        folders: Vec::new(),
-        are_named: paths.len() > 1,
-        left_out: 0,
-        is_full: false,
-    };
+    input::stdin_once(paths)?;
+    let mut logs = Watched::new(config, all, paths.len() > 1);
     let mut pipes = 0;
     for path in paths {
         let is_new_pipe =
@@ -66,13 +64,8 @@ pub fn run(paths: &[PathBuf], config: Config, all: bool, json: bool) -> Result<(
     }
     eprintln!("{read} New {what}, and known ones that surge, appear below. Press Ctrl+C to stop.");
 
-    let mut scanned = Instant::now();
     loop {
-        let mut is_idle = !logs.read()?;
-        if is_idle && scanned.elapsed() >= SCAN_INTERVAL {
-            is_idle = !logs.scan()?;
-            scanned = Instant::now();
-        }
+        let is_idle = !logs.look()?;
         // This is also the pause before looking at the files again.
         let wait = if is_idle { INTERVAL } else { Duration::ZERO };
         if let Some((log, read)) = receive(&receiver, wait) {
@@ -148,6 +141,8 @@ struct Watched {
     left_out: usize,
     /// It was said that there are too many files.
     is_full: bool,
+    /// When the files were last scanned.
+    scanned: Instant,
 }
 
 /// A log file, which log rotation may rename or empty.
@@ -159,12 +154,38 @@ struct GrowingFile {
     /// The file that had the path before. While it is open, no other can get its identity.
     previous: Option<Handle>,
     position: u64,
+    /// What the file had before the position. If it has something else there now, it was emptied
+    /// and written again, as `copytruncate` of logrotate does.
+    mark: Mark,
     is_in_folder: bool,
     /// Since when nothing has the path.
     deleted: Option<Instant>,
 }
 
 impl Watched {
+    fn new(config: Config, all: bool, are_named: bool) -> Self {
+        Watched {
+            group: WatchGroup::new(config, all),
+            files: Vec::new(),
+            folders: Vec::new(),
+            are_named,
+            left_out: 0,
+            is_full: false,
+            scanned: Instant::now(),
+        }
+    }
+
+    /// Read what was added to the files, and from time to time look for files that were replaced
+    /// and for new ones. Returns whether there was anything.
+    fn look(&mut self) -> Result<bool> {
+        let mut found = self.read()?;
+        if self.scanned.elapsed() >= SCAN_INTERVAL {
+            found |= self.scan()?;
+            self.scanned = Instant::now();
+        }
+        Ok(found)
+    }
+
     /// Open what the user named. Returns whether it is a pipe. Folders are only noted.
     fn open(&mut self, path: &Path, sender: &SyncSender<Piped>) -> Result<bool> {
         let is_stdin = path.as_os_str() == "-";
@@ -188,7 +209,10 @@ impl Watched {
                 }
             }
             // Stdin, or such as `<(docker logs -f app)` in a shell.
-            _ => {
+            meta => {
+                if let Some(meta) = meta {
+                    input::check_pipe(&meta)?;
+                }
                 let name = if is_stdin {
                     "stdin".to_string()
                 } else {
@@ -278,6 +302,7 @@ impl Watched {
             file,
             previous: None,
             position: 0,
+            mark: Mark::default(),
             is_in_folder,
             deleted: None,
         });
@@ -288,7 +313,9 @@ impl Watched {
         let GrowingFile { file, log, .. } = &mut self.files[i];
         let file = file.as_file_mut();
         self.group.log(*log).learn(&mut *file, Instant::now())?;
-        self.files[i].position = self.files[i].file.as_file_mut().stream_position()?;
+        let file = &mut self.files[i];
+        file.position = file.file.as_file_mut().stream_position()?;
+        file.mark = Mark::of(file.file.as_file_mut(), file.position)?;
         Ok(())
     }
 
@@ -304,9 +331,12 @@ impl Watched {
     fn read_file(&mut self, i: usize) -> Result<bool> {
         let file = &mut self.files[i];
         let named = |path: &Path| format!("reading {}", path.display());
-        if file.file.as_file().metadata()?.len() < file.position {
+        let is_shorter = file.file.as_file().metadata()?.len() < file.position;
+        // It can also be as long as it was again, or longer.
+        if is_shorter || Mark::of(file.file.as_file_mut(), file.position)? != file.mark {
             file.file.as_file_mut().rewind()?;
             file.position = 0;
+            file.mark = Mark::default();
             self.start_again(i);
             return Ok(true);
         }
@@ -316,6 +346,9 @@ impl Watched {
             .read_to_end(&mut bytes)
             .with_context(|| named(&file.path))?;
         file.position += n as u64;
+        if n > 0 {
+            file.mark = Mark::of(file.file.as_file_mut(), file.position)?;
+        }
         self.group.log(file.log).add(&bytes, Instant::now());
         Ok(n > 0)
     }
@@ -403,6 +436,7 @@ impl Watched {
         let file = &mut self.files[i];
         file.previous = Some(std::mem::replace(&mut file.file, new));
         file.position = 0;
+        file.mark = Mark::default();
         if is_renamed {
             // Such as `app.log.1`, which was `app.log` until now.
             let name = self.are_named.then(|| file.path.display().to_string());
@@ -412,6 +446,26 @@ impl Watched {
             self.start_again(i);
         }
         Ok(true)
+    }
+}
+
+/// The first bytes of a file, and the last ones before a position.
+#[derive(Default, PartialEq)]
+struct Mark {
+    start: Vec<u8>,
+    end: Vec<u8>,
+}
+
+impl Mark {
+    /// Afterwards, `file` is at `position` again.
+    fn of(file: &mut File, position: u64) -> io::Result<Self> {
+        let len = position.min(MARK_BYTES);
+        let mut mark = Mark::default();
+        file.rewind()?;
+        (&*file).take(len).read_to_end(&mut mark.start)?;
+        file.seek(SeekFrom::Start(position - len))?;
+        (&*file).take(len).read_to_end(&mut mark.end)?;
+        Ok(mark)
     }
 }
 
@@ -462,6 +516,24 @@ fn is_old(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A busy log must not keep logscan from seeing that another one was made or replaced.
+    #[test]
+    fn new_files_are_found_while_another_file_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.log");
+        fs::write(&path, "INFO started\n").unwrap();
+        let mut logs = Watched::new(Config::default(), false, true);
+        logs.open(dir.path(), &sync_channel(1).0).unwrap();
+        logs.open_folders();
+        assert_eq!(logs.files.len(), 1);
+
+        fs::write(&path, "INFO started\nINFO ready\n").unwrap();
+        fs::write(dir.path().join("job.log"), "ERROR disk full\n").unwrap();
+        logs.scanned = Instant::now().checked_sub(SCAN_INTERVAL).unwrap();
+        assert!(logs.look().unwrap());
+        assert_eq!(logs.files.len(), 2);
+    }
 
     #[test]
     fn rotated_logs_are_old() {
