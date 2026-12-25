@@ -184,6 +184,113 @@ fn show_goes_on_after_the_lines_that_it_printed() {
 }
 
 #[test]
+fn filters_choose_the_lines_that_are_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = String::new();
+    for minute in 0..30 {
+        let replica = minute % 2 + 1;
+        log += &format!(
+            "2026-12-04 15:{minute:02}:00 INFO request {minute} served by replica-{replica}\n"
+        );
+        if minute % 5 == 0 {
+            log += &format!(
+                "2026-12-04 15:{minute:02}:20 ERROR replica-{replica} lost its connection\n"
+            );
+        }
+    }
+    fs::write(dir.path().join("app.log"), log).unwrap();
+    let run = |args: &[&str]| {
+        let output = logscan().args(args).current_dir(&dir).output().unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let lines = |args: &[&str]| {
+        let (ok, json, error) = run(&[args, &["--json"]].concat());
+        assert!(ok, "{args:?}: {error}");
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        json["total_lines"].as_u64().unwrap()
+    };
+    assert_eq!(lines(&["summarize", "app.log"]), 36);
+    assert_eq!(lines(&["summarize", "app.log", "--grep", "replica-2"]), 18);
+    let two = [
+        "summarize",
+        "app.log",
+        "--grep",
+        "request 3 ",
+        "--grep",
+        "request 4 ",
+    ];
+    assert_eq!(lines(&two), 2);
+    assert_eq!(lines(&["summarize", "app.log", "--exclude", "INFO"]), 6);
+    assert_eq!(lines(&["summarize", "app.log", "--level", "error"]), 6);
+    assert_eq!(
+        lines(&[
+            "summarize",
+            "app.log",
+            "--from",
+            "15:10",
+            "--until",
+            "15:20"
+        ]),
+        12
+    );
+    assert_eq!(
+        lines(&["summarize", "app.log", "--times", "--until", "15:10"]),
+        12
+    );
+
+    // The command for the lines of a pattern has the same filters, or its ids would be others.
+    let filters = ["--level", "error", "--grep", "replica-1", "--from", "15:10"];
+    let (_, text, _) = run(&[&["summarize", "app.log"], &filters[..]].concat());
+    assert!(
+        text.contains("Only lines that look like errors, that contain \"replica-1\", were read."),
+        "{text}"
+    );
+    assert!(
+        text.contains("Only lines from 2026-12-04 15:10:00 were read."),
+        "{text}"
+    );
+    let command =
+        "Drill down: logscan show app.log <id> --grep replica-1 --level error --from 15:10\n";
+    assert!(text.ends_with(command), "{text}");
+    let id = text.split_once('[').unwrap().1.split_once(']').unwrap().0;
+    let (ok, shown, more) = run(&[&["show", "app.log", id, "-n", "1"], &filters[..]].concat());
+    assert!(ok, "{more}");
+    assert!(
+        shown.ends_with("\n  2026-12-04 15:10:20 ERROR replica-1 lost its connection\n"),
+        "{shown}"
+    );
+    assert!(
+        more.contains(" -n 1 --grep replica-1 --level error --from 15:10 --after "),
+        "{more}"
+    );
+
+    // A comparison can end before the log does.
+    let (ok, text, error) = run(&[
+        "diff", "app.log", "--since", "15:10", "--until", "15:20", "--level", "error",
+    ]);
+    assert!(ok, "{error}");
+    assert!(
+        text.contains("Only lines until 2026-12-04 15:20:00 were read."),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("<id> --since 15:10 --level error --until 15:20\n"),
+        "{text}"
+    );
+
+    let (ok, _, error) = run(&["summarize", "app.log", "--level", "loud"]);
+    assert!(!ok);
+    assert!(error.contains("possible values: warning, error"), "{error}");
+    let (ok, _, error) = run(&["summarize", "app.log", "--sequential", "--until", "15:10"]);
+    assert!(!ok);
+    assert!(error.contains("--sequential"), "{error}");
+}
+
+#[test]
 fn times_need_timestamps() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("app.log"), "INFO started\n").unwrap();

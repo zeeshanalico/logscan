@@ -53,6 +53,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use crate::blocks::{Block, Blocks};
+use crate::filter::Filter;
 use crate::fnv::Fnv;
 use crate::header::{Formats, Header};
 use crate::json::read_json;
@@ -60,7 +61,7 @@ use crate::mask::{mask_token, strip_colours, tokenize, tokenize_plain};
 use crate::sample::Sample;
 use crate::stamp::MINUTE;
 use crate::summary::Severity;
-use crate::timeline::{read_samples, Moment, Slots, Tally, Timeline};
+use crate::timeline::{read_samples, LogError, Moment, Slots, Tally, Timeline};
 use crate::trace::{self, Trace};
 
 /// Placeholder for template positions that vary between lines.
@@ -102,6 +103,8 @@ pub struct Config {
     /// `file:line` if there are several files, as [`Shown::next`](crate::Shown::next) gives it.
     /// That is how to see the lines of a pattern that come after its first ones.
     pub examples_after: Option<String>,
+    /// Which lines are read. All of them, if nothing is set.
+    pub filter: Filter,
 }
 
 impl Default for Config {
@@ -112,6 +115,7 @@ impl Default for Config {
             max_examples: 3,
             chunk_lines: 50_000,
             examples_after: None,
+            filter: Filter::default(),
         }
     }
 }
@@ -434,48 +438,47 @@ impl Drain {
 
     /// Like [`Drain::add_lines`], with only the lines from this number on as examples.
     fn add_lines_from(&mut self, lines: &[&str], first_line_no: usize, from: usize) {
-        self.add_entries(lines, first_line_no, |entry, _| entry.first_line >= from);
+        self.add_entries(lines, first_line_no, |entry, _| {
+            Some(entry.first_line >= from)
+        });
     }
 
     /// Like [`Drain::add_lines`], and also count the lines in their slots of time. `moments` is
-    /// `None` if the file has no times.
+    /// `None` if the file has no times. Lines that the timeline doesn't keep are not read.
     fn add_timed_lines(
         &mut self,
         lines: &[&str],
         first_line_no: usize,
         moments: Option<&[Moment]>,
-        slots: &Slots,
+        (timeline, slots): (&Timeline, &Slots),
         from: usize,
     ) {
         self.add_entries(lines, first_line_no, |entry, i| {
-            if entry.first_line < from {
-                // Still counted below, but not an example.
-                if let Some(moment) = moments.map(|moments| moments[i]) {
-                    let mut tally = Tally::new(moment, slots.len());
-                    tally.add(moment, slots.of(moment), entry.lines);
-                    entry.tally = Some(tally);
-                }
-                return false;
-            }
             let Some(moment) = moments.map(|moments| moments[i]) else {
-                return slots.examples_from == 0;
+                // It can't be said when a line without a time was written.
+                let read = !timeline.is_limited();
+                return read.then_some(slots.examples_from == 0 && entry.first_line >= from);
             };
+            if !timeline.keeps(moment) {
+                return None;
+            }
             let slot = slots.of(moment);
             let mut tally = Tally::new(moment, slots.len());
             tally.add(moment, slot, entry.lines);
             entry.tally = Some(tally);
-            slot >= slots.examples_from
+            Some(slot >= slots.examples_from && entry.first_line >= from)
         });
     }
 
     /// `prepare` gets every entry and the position of its first line, and returns whether it may
-    /// be an example.
+    /// be an example, or `None` if it is not read at all.
     fn add_entries(
         &mut self,
         lines: &[&str],
         first_line_no: usize,
-        prepare: impl Fn(&mut Entry, usize) -> bool,
+        prepare: impl Fn(&mut Entry, usize) -> Option<bool>,
     ) {
+        let filter = self.config.filter.clone();
         let mut traces = trace::find(lines).into_iter().peekable();
         // Lines of other containers may be between those of a trace.
         let mut in_trace = vec![
@@ -493,16 +496,24 @@ impl Drain {
                 for &i in &trace.lines {
                     in_trace[i] = true;
                 }
-                if prepare(&mut entry, i) {
-                    self.add(entry, &[&raw.join("\n")]);
-                } else {
-                    self.add(entry, &[]);
+                if !filter.is_empty() && !filter.keeps(entry.severity, raw.iter().copied()) {
+                    continue;
                 }
+                match prepare(&mut entry, i) {
+                    Some(true) => self.add(entry, &[&raw.join("\n")]),
+                    Some(false) => self.add(entry, &[]),
+                    None => continue,
+                };
             } else if !in_trace.get(i).is_some_and(|t| *t) {
                 let mut entry = Entry::read(line, first_line_no + i);
+                if !filter.is_empty() && !filter.keeps(entry.severity, [*line].into_iter()) {
+                    continue;
+                }
                 let examples = [*line];
-                let n = usize::from(prepare(&mut entry, i));
-                self.add(entry, &examples[..n]);
+                let Some(example) = prepare(&mut entry, i) else {
+                    continue;
+                };
+                self.add(entry, &examples[..usize::from(example)]);
             }
         }
     }
@@ -972,12 +983,35 @@ pub fn parse_reader(input: impl Read + Seek + Send, config: &Config) -> io::Resu
 }
 
 pub(crate) fn parse_logs(blocks: &mut Blocks, config: &Config) -> io::Result<Vec<Cluster>> {
+    Ok(parse_noted(blocks, config)?.0)
+}
+
+/// Like [`parse_logs`], with what the reader should know about the times that were read, if the
+/// filter leaves some out.
+pub(crate) fn parse_noted(
+    blocks: &mut Blocks,
+    config: &Config,
+) -> io::Result<(Vec<Cluster>, Vec<String>)> {
     let samples = read_samples(blocks)?;
+    if config.filter.has_times() {
+        let mut timed = || -> Result<_, LogError> {
+            let mut timeline = Timeline::read(blocks, &samples)?;
+            timeline.limit(&config.filter)?;
+            let slots = Slots::buckets(&timeline.buckets());
+            let clusters = parse_timed(blocks, &samples, config, &timeline, &slots)?;
+            Ok((clusters, timeline.notes))
+        };
+        return timed().map_err(|e| match e {
+            LogError::Read(e) => e,
+            other => io::Error::new(io::ErrorKind::InvalidInput, other.to_string()),
+        });
+    }
     let after = place_after(config, blocks)?;
-    parse_blocks(blocks, &samples, config, |drain, block| {
+    let clusters = parse_blocks(blocks, &samples, config, |drain, block| {
         let lines: Vec<&str> = block.text.lines().collect();
         drain.add_lines_from(&lines, block.first_line + 1, first_example(after, block));
-    })
+    })?;
+    Ok((clusters, Vec::new()))
 }
 
 /// The file and line that [`Config::examples_after`] means. The files must be in the order in
@@ -1035,11 +1069,12 @@ pub(crate) fn parse_timed(
             .as_mut()
             .map(|clock| lines.iter().map(|line| clock.read(line)).collect());
         let from = first_example(after, block);
+        let times = (timeline, slots);
         drain.add_timed_lines(
             &lines,
             block.first_line + 1,
             moments.as_deref(),
-            slots,
+            times,
             from,
         );
     })

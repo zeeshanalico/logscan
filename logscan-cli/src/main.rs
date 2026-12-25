@@ -7,8 +7,8 @@ use clap::error::ErrorKind as ArgsError;
 use clap::{CommandFactory, Parser, Subcommand};
 use logscan_core::{
     compare, decode, normalize_id, parse, render_comparison, render_request, render_text,
-    summarize, summarize_logs, summarize_with_times, trace_request, Config, ParsedLogs, SplitLogs,
-    Summary, SummaryOptions,
+    summarize, summarize_logs, summarize_with_times, trace_request, Config, Filter, Level,
+    ParsedLogs, SplitLogs, Summary, SummaryOptions,
 };
 
 mod generate;
@@ -37,6 +37,66 @@ struct Cli {
     command: Command,
 }
 
+/// Which lines are read. The same for every command that groups lines.
+#[derive(clap::Args, Clone, Default)]
+struct Filters {
+    /// Read only lines that contain this text. Give it several times for one of several texts
+    #[arg(long, value_name = "TEXT")]
+    grep: Vec<String>,
+    /// Leave out lines that contain this text. It can be given several times
+    #[arg(long, value_name = "TEXT")]
+    exclude: Vec<String>,
+    /// Read only lines that look like errors, or like errors or warnings
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    level: Option<LevelArg>,
+    /// Read only lines from this time on, written like the time of `diff --since`
+    #[arg(long, value_name = "TIME")]
+    from: Option<String>,
+    /// Read only lines before this time
+    #[arg(long, value_name = "TIME")]
+    until: Option<String>,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy)]
+enum LevelArg {
+    #[value(alias = "warn")]
+    Warning,
+    Error,
+}
+
+impl Filters {
+    fn filter(&self) -> Filter {
+        Filter {
+            grep: self.grep.clone(),
+            exclude: self.exclude.clone(),
+            level: self.level.map(|level| match level {
+                LevelArg::Warning => Level::Warning,
+                LevelArg::Error => Level::Error,
+            }),
+            from: self.from.clone(),
+            until: self.until.clone(),
+        }
+    }
+
+    /// The options that give these filters to another command, each with a space before it.
+    fn in_command(&self) -> String {
+        let mut options = String::new();
+        let mut add = |name: &str, value: &str| {
+            options.push_str(&format!(" --{name} {}", quote::for_shell(value)));
+        };
+        self.grep.iter().for_each(|text| add("grep", text));
+        self.exclude.iter().for_each(|text| add("exclude", text));
+        match self.level {
+            Some(LevelArg::Warning) => add("level", "warning"),
+            Some(LevelArg::Error) => add("level", "error"),
+            None => {}
+        }
+        self.from.iter().for_each(|time| add("from", time));
+        self.until.iter().for_each(|time| add("until", time));
+        options
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Group a log into patterns and print a summary that fits a token budget
@@ -62,6 +122,8 @@ enum Command {
         /// Print timing information to stderr
         #[arg(long)]
         stats: bool,
+        #[command(flatten)]
+        filters: Filters,
     },
     /// Find the patterns that are new or more common since a time, such as a deploy
     Diff {
@@ -80,6 +142,8 @@ enum Command {
         /// How similar lines must be to share a pattern (0.0-1.0)
         #[arg(long, default_value_t = 0.5)]
         similarity: f64,
+        #[command(flatten)]
+        filters: Filters,
     },
     /// Show raw example lines for one pattern id printed by `summarize` or `diff`
     Show {
@@ -100,6 +164,8 @@ enum Command {
         /// Must match the value used with `summarize` or `diff`
         #[arg(long, default_value_t = 0.5)]
         similarity: f64,
+        #[command(flatten)]
+        filters: Filters,
     },
     /// Show everything that happened to one request, in order of time and across files
     Trace {
@@ -165,8 +231,12 @@ fn main() -> Result<()> {
             similarity,
             sequential,
             stats,
+            filters,
         } => {
-            let config = config_with(similarity)?;
+            let config = config_with(similarity, filters.filter())?;
+            if sequential && (filters.from.is_some() || filters.until.is_some()) {
+                bail!("--sequential doesn't read the times, so it can't be used with --from or --until");
+            }
             let logs = input::open(&files)?;
             let opts = SummaryOptions {
                 max_tokens,
@@ -198,9 +268,10 @@ fn main() -> Result<()> {
                 print_out(&format!("{}\n", serde_json::to_string_pretty(&summary)?))?;
             } else {
                 print_out(&format!(
-                    "{}\nDrill down: {}\n",
+                    "{}\nDrill down: {}{}\n",
                     render_text(&summary),
-                    show_command(&files)
+                    show_command(&files),
+                    filters.in_command()
                 ))?;
             }
             if stats {
@@ -221,8 +292,9 @@ fn main() -> Result<()> {
             max_tokens,
             json,
             similarity,
+            filters,
         } => {
-            let config = config_with(similarity)?;
+            let config = config_with(similarity, filters.filter())?;
             let logs = input::open(&files)?;
             let opts = SummaryOptions {
                 max_tokens,
@@ -234,10 +306,11 @@ fn main() -> Result<()> {
                 print_out(&format!("{}\n", serde_json::to_string_pretty(&comparison)?))?;
             } else {
                 print_out(&format!(
-                    "{}\nDrill down: {} --since {}\n",
+                    "{}\nDrill down: {} --since {}{}\n",
                     render_comparison(&comparison),
                     show_command(&files),
-                    quote::for_shell(&since)
+                    quote::for_shell(&since),
+                    filters.in_command()
                 ))?;
             }
         }
@@ -248,12 +321,13 @@ fn main() -> Result<()> {
             since,
             after,
             similarity,
+            filters,
         } => {
             // One line more than is shown tells whether the pattern has more.
             let config = Config {
                 max_examples: count.saturating_add(1),
                 examples_after: after.clone(),
-                ..config_with(similarity)?
+                ..config_with(similarity, filters.filter())?
             };
             let logs = input::open(&files)?;
             let id = normalize_id(&id);
@@ -276,10 +350,9 @@ fn main() -> Result<()> {
                 eprintln!("The pattern has no lines after that place.");
             }
             if let Some(next) = shown.next {
-                eprintln!(
-                    "{}",
-                    more_lines(&files, &id, count, since.as_deref(), &next)
-                );
+                let options = filters.in_command();
+                let shown = (count, since.as_deref(), options.as_str());
+                eprintln!("{}", more_lines(&files, &id, shown, &next));
             }
         }
         Command::Trace {
@@ -302,7 +375,12 @@ fn main() -> Result<()> {
             all,
             json,
             similarity,
-        } => watch::run(&files, config_with(similarity)?, all, json)?,
+        } => watch::run(
+            &files,
+            config_with(similarity, Filter::default())?,
+            all,
+            json,
+        )?,
         Command::Generate { out, lines, seed } => {
             generate::write_sample(&out, lines, seed)
                 .with_context(|| format!("writing {}", out.display()))?;
@@ -350,8 +428,7 @@ fn missing_id() -> Option<String> {
 fn more_lines(
     files: &[PathBuf],
     id: &str,
-    count: usize,
-    since: Option<&str>,
+    (count, since, filters): (usize, Option<&str>, &str),
     next: &str,
 ) -> String {
     let next = quote::for_shell(next);
@@ -366,7 +443,7 @@ fn more_lines(
     if let Some(since) = since {
         command.push_str(&format!(" --since {}", quote::for_shell(since)));
     }
-    format!("More lines: {command} --after {next}")
+    format!("More lines: {command}{filters} --after {next}")
 }
 
 /// The command that shows the lines of a pattern in these logs.
@@ -410,12 +487,13 @@ fn print_out(text: &str) -> Result<()> {
     }
 }
 
-fn config_with(similarity: f64) -> Result<Config> {
+fn config_with(similarity: f64, filter: Filter) -> Result<Config> {
     if !(0.0..=1.0).contains(&similarity) {
         bail!("--similarity must be between 0.0 and 1.0");
     }
     Ok(Config {
         similarity,
+        filter,
         ..Config::default()
     })
 }

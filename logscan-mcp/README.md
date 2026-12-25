@@ -20,9 +20,9 @@ Most other MCP clients take a JSON entry like this:
 
 | Tool | Arguments (default) |
 |---|---|
-| `summarize` | `files`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `times` (false) |
-| `diff` | `files`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false) |
-| `show` | `files`, `id`, `count` (5, at most 200), `since` (none), `after` (none), `similarity` (0.5) |
+| `summarize` | `files`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `times` (false), `grep`, `exclude`, `level`, `from`, `until` (none) |
+| `diff` | `files`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `grep`, `exclude`, `level`, `from`, `until` (none) |
+| `show` | `files`, `id`, `count` (5, at most 200), `since` (none), `after` (none), `similarity` (0.5), `grep`, `exclude`, `level`, `from`, `until` (none) |
 | `trace` | `files`, `id`, `only` (false), `max_tokens` (3400), `json` (false) |
 | `watch` | `files`, `wait` (0 seconds), `all` (false), `max_tokens` (3400), `similarity` (0.5), `json` (false) |
 

@@ -31,7 +31,7 @@ use std::ops::Range;
 use serde::Serialize;
 
 use crate::blocks::Blocks;
-use crate::drain::{is_value, parse_logs, parse_timed, Cluster, Config};
+use crate::drain::{is_value, parse_noted, parse_timed, Cluster, Config};
 use crate::files::Logs;
 use crate::json::is_json;
 use crate::places::{render_files, Files, Names, PatternFiles};
@@ -593,9 +593,12 @@ impl ParsedLogs {
     /// lines that [`examples`](Self::examples) can give.
     pub fn read<'a>(logs: impl Into<Logs<'a>>, config: &Config) -> io::Result<Self> {
         let mut blocks = Blocks::new(logs, config.chunk_lines);
-        let clusters = parse_logs(&mut blocks, config)?;
+        let (clusters, notes) = parse_noted(&mut blocks, config)?;
+        let mut about = About::of(&blocks);
+        about.notes.extend(notes);
+        about.notes.extend(config.filter.note());
         Ok(ParsedLogs {
-            about: About::of(&blocks),
+            about,
             clusters,
             max_examples: config.max_examples,
         })
@@ -648,7 +651,8 @@ pub fn summarize_with_times<'a>(
 ) -> Result<Summary, LogError> {
     let mut blocks = Blocks::new(logs, config.chunk_lines);
     let samples = read_samples(&mut blocks)?;
-    let timeline = Timeline::read(&mut blocks, &samples)?;
+    let mut timeline = Timeline::read(&mut blocks, &samples)?;
+    timeline.limit(&config.filter)?;
     let buckets = timeline.buckets();
     let slots = Slots::buckets(&buckets);
     let clusters = parse_timed(&mut blocks, &samples, config, &timeline, &slots)?;
@@ -659,12 +663,9 @@ pub fn summarize_with_times<'a>(
         counts_seconds: buckets.width / SECOND,
     };
     let times = Some((log_times, &timeline));
-    Ok(summarize_blocks(
-        &About::of(&blocks),
-        &clusters,
-        times,
-        opts,
-    ))
+    let mut about = About::of(&blocks);
+    about.notes.extend(config.filter.note());
+    Ok(summarize_blocks(&about, &clusters, times, opts))
 }
 
 fn summarize_blocks(
@@ -1162,6 +1163,7 @@ pub(crate) fn write_raw(out: &mut String, examples: &[String]) {
 mod tests {
     use super::*;
     use crate::drain::{parse, Config};
+    use crate::filter::{Filter, Level};
     use std::io::Cursor;
 
     #[test]
@@ -1926,5 +1928,237 @@ mod tests {
             let error = show(two(), Some(wrong)).err().unwrap();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{wrong}");
         }
+    }
+
+    /// 30 requests on two replicas, with a warning and an error for some of them.
+    fn filtered_log() -> String {
+        let mut log = String::new();
+        for i in 0..30 {
+            let replica = i % 2 + 1;
+            log +=
+                &format!("2026-12-04 15:{i:02}:00 INFO request {i} served by replica-{replica}\n");
+            if i % 3 == 0 {
+                log +=
+                    &format!("2026-12-04 15:{i:02}:10 WARN queue of replica-{replica} is slow\n");
+            }
+            if i % 5 == 0 {
+                log += &format!(
+                    "2026-12-04 15:{i:02}:20 ERROR replica-{replica} lost its connection\n"
+                );
+            }
+        }
+        log
+    }
+
+    fn filtered(filter: Filter) -> (Summary, ParsedLogs) {
+        let config = Config {
+            filter,
+            ..Config::default()
+        };
+        let log = Cursor::new(filtered_log().into_bytes());
+        let parsed = ParsedLogs::read(log, &config).unwrap();
+        (parsed.summarize(&SummaryOptions::default()), parsed)
+    }
+
+    #[test]
+    fn only_lines_with_the_text_are_grouped() {
+        let wanted = |line: &&str| line.contains("replica-2") || line.contains("request 4 ");
+        let expected = filtered_log().lines().filter(wanted).count();
+        let (summary, parsed) = filtered(Filter {
+            grep: vec!["replica-2".into(), "request 4 ".into()],
+            ..Filter::default()
+        });
+        assert_eq!(summary.total_lines, expected as u64);
+        assert!(
+            summary.notes.contains(
+                &"Only lines that contain \"replica-2\" or \"request 4 \" were read.".to_string()
+            ),
+            "{:?}",
+            summary.notes
+        );
+        let requests = summary
+            .frequent
+            .iter()
+            .find(|p| p.template.contains("request"));
+        let shown = parsed.examples(&requests.unwrap().id, 3).unwrap();
+        assert!(
+            shown.text.contains("request 1 served by replica-2\n"),
+            "{}",
+            shown.text
+        );
+        assert!(
+            shown.text.contains("request 4 served by replica-1\n"),
+            "{}",
+            shown.text
+        );
+        assert!(!shown.text.contains("request 0 "), "{}", shown.text);
+    }
+
+    #[test]
+    fn lines_with_a_text_can_be_left_out() {
+        let wanted = |line: &&str| !line.contains("INFO") && !line.contains("replica-1");
+        let expected = filtered_log().lines().filter(wanted).count();
+        let (summary, _) = filtered(Filter {
+            exclude: vec!["INFO".into(), "replica-1".into()],
+            ..Filter::default()
+        });
+        assert_eq!(summary.total_lines, expected as u64);
+        let note = "Only lines without \"INFO\" or \"replica-1\" were read.";
+        assert!(
+            summary.notes.contains(&note.to_string()),
+            "{:?}",
+            summary.notes
+        );
+
+        let (both, _) = filtered(Filter {
+            grep: vec!["replica-2".into()],
+            exclude: vec!["INFO".into()],
+            ..Filter::default()
+        });
+        assert_eq!(both.total_lines, 5 + 3);
+        let note = "Only lines that contain \"replica-2\", without \"INFO\", were read.";
+        assert!(both.notes.contains(&note.to_string()), "{:?}", both.notes);
+    }
+
+    #[test]
+    fn only_errors_or_warnings_are_grouped() {
+        let (errors, _) = filtered(Filter {
+            level: Some(Level::Error),
+            ..Filter::default()
+        });
+        assert_eq!(errors.total_lines, 6);
+        let note = "Only lines that look like errors were read.";
+        assert!(
+            errors.notes.contains(&note.to_string()),
+            "{:?}",
+            errors.notes
+        );
+
+        let (warnings, _) = filtered(Filter {
+            level: Some(Level::Warning),
+            ..Filter::default()
+        });
+        assert_eq!(warnings.total_lines, 6 + 10);
+        let note = "Only lines that look like errors or warnings were read.";
+        assert!(
+            warnings.notes.contains(&note.to_string()),
+            "{:?}",
+            warnings.notes
+        );
+
+        let (all, _) = filtered(Filter::default());
+        assert_eq!(all.total_lines, 30 + 10 + 6);
+        assert!(all.notes.is_empty(), "{:?}", all.notes);
+    }
+
+    #[test]
+    fn a_stack_trace_is_kept_whole_if_one_of_its_lines_has_the_text() {
+        let log = "INFO started\n\
+            ERROR request failed\n\
+            java.lang.IllegalStateException: no session\n\
+            \tat com.shop.Cart.load(Cart.java:42)\n\
+            \tat com.shop.Api.handle(Api.java:7)\n\
+            INFO stopped\n";
+        let config = Config {
+            filter: Filter {
+                grep: vec!["Cart.java".into()],
+                ..Filter::default()
+            },
+            ..Config::default()
+        };
+        let parsed = ParsedLogs::read(Cursor::new(log.as_bytes().to_vec()), &config).unwrap();
+        let summary = parsed.summarize(&SummaryOptions::default());
+        let patterns: Vec<&Pattern> = summary.rare.iter().chain(&summary.frequent).collect();
+        assert_eq!(patterns.len(), 1, "{summary:?}");
+        let shown = parsed.examples(&patterns[0].id, 1).unwrap();
+        assert!(
+            shown.text.contains("IllegalStateException: no session\n"),
+            "{}",
+            shown.text
+        );
+        assert!(shown.text.contains("Api.java:7"), "{}", shown.text);
+    }
+
+    #[test]
+    fn only_lines_in_a_time_window_are_grouped() {
+        let window = |from: Option<&str>, until: Option<&str>| Filter {
+            from: from.map(str::to_string),
+            until: until.map(str::to_string),
+            ..Filter::default()
+        };
+        // Minutes 10 to 19: 10 requests, warnings at 12, 15 and 18, errors at 10 and 15.
+        let (both, parsed) = filtered(window(Some("15:10"), Some("15:20")));
+        assert_eq!(both.total_lines, 10 + 3 + 2);
+        let note = "Only lines from 2026-12-04 15:10:00 until 2026-12-04 15:20:00 were read.";
+        assert!(both.notes.contains(&note.to_string()), "{:?}", both.notes);
+        let requests = both
+            .frequent
+            .iter()
+            .find(|p| p.template.contains("request"));
+        let shown = parsed.examples(&requests.unwrap().id, 1).unwrap();
+        assert!(
+            shown
+                .text
+                .ends_with("15:10:00 INFO request 10 served by replica-1\n"),
+            "{}",
+            shown.text
+        );
+
+        let (from, _) = filtered(window(Some("15:20"), None));
+        assert_eq!(from.total_lines, 10 + 3 + 2);
+        let note = "Only lines from 2026-12-04 15:20:00 were read.";
+        assert!(from.notes.contains(&note.to_string()), "{:?}", from.notes);
+
+        let (until, _) = filtered(window(None, Some("15:10")));
+        assert_eq!(until.total_lines, 10 + 4 + 2);
+        let note = "Only lines until 2026-12-04 15:10:00 were read.";
+        assert!(until.notes.contains(&note.to_string()), "{:?}", until.notes);
+
+        // Times outside the log leave nothing out, and are not a mistake.
+        let (wide, _) = filtered(window(Some("2026-12-04 09:00"), Some("2026-12-05 00:00")));
+        assert_eq!(wide.total_lines, 46);
+        let (late, _) = filtered(window(Some("2026-12-04 15:20"), Some("2026-12-04 23:00")));
+        assert_eq!(late.total_lines, 15);
+        let (none, _) = filtered(window(Some("2026-12-04 20:00"), None));
+        assert_eq!(none.total_lines, 0);
+
+        // With the times of the patterns, which are then those of the window.
+        let config = Config {
+            filter: window(Some("15:10"), Some("15:20")),
+            ..Config::default()
+        };
+        let log = Cursor::new(filtered_log().into_bytes());
+        let timed = summarize_with_times(log, &config, &SummaryOptions::default()).unwrap();
+        assert_eq!(timed.total_lines, 15);
+        let times = timed.times.unwrap();
+        assert_eq!(times.first, "2026-12-04 15:10:00");
+        assert!(
+            times.last.starts_with("2026-12-04 15:19:"),
+            "{}",
+            times.last
+        );
+    }
+
+    #[test]
+    fn a_time_window_needs_times_and_an_end_after_its_start() {
+        let read = |log: &str, from: &str, until: &str| {
+            let config = Config {
+                filter: Filter {
+                    from: Some(from.into()),
+                    until: Some(until.into()),
+                    ..Filter::default()
+                },
+                ..Config::default()
+            };
+            let error = ParsedLogs::read(Cursor::new(log.as_bytes().to_vec()), &config);
+            error.err().unwrap().to_string()
+        };
+        let error = read("INFO started\nINFO stopped\n", "15:10", "15:20");
+        assert!(error.contains("no timestamps"), "{error}");
+        let error = read(&filtered_log(), "15:20", "15:10");
+        assert_eq!(
+            error,
+            "no lines are read: 2026-12-04 15:10:00 is not after 2026-12-04 15:20:00"
+        );
     }
 }

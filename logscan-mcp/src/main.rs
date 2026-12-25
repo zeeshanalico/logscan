@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use logscan_core::{
     normalize_id, render_comparison, render_request, render_text, summarize_with_times,
-    trace_request, Config, Logs, SummaryOptions,
+    trace_request, Config, Filter, Level, Logs, SummaryOptions,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -24,6 +24,19 @@ use schemars::JsonSchema;
 use crate::cache::{Cache, SHOW_LINES};
 use serde::{Deserialize, Deserializer};
 use watch::{Request, Watches};
+
+/// The filters of a tool call, which are the same arguments in each tool that has them.
+macro_rules! filter_of {
+    ($args:expr) => {
+        filter(
+            &$args.grep,
+            &$args.exclude,
+            $args.level.as_deref(),
+            &$args.from,
+            &$args.until,
+        )
+    };
+}
 
 // The static Linux downloads use musl, whose own allocator is very slow when many threads allocate.
 #[cfg(target_env = "musl")]
@@ -72,6 +85,21 @@ struct SummarizeArgs {
     /// lines over time. Use it to see when a problem started or stopped.
     #[serde(default)]
     times: bool,
+    /// Read only lines that contain this text, or one of several. Upper and lower case differ.
+    #[serde(default, deserialize_with = "one_or_many")]
+    grep: Vec<String>,
+    /// Leave out lines that contain this text, or one of several.
+    #[serde(default, deserialize_with = "one_or_many")]
+    exclude: Vec<String>,
+    /// Read only lines that look like errors ("error"), or like errors or warnings ("warning").
+    #[serde(default)]
+    level: Option<String>,
+    /// Read only lines from this time on, written like `since` of `diff`.
+    #[serde(default)]
+    from: Option<String>,
+    /// Read only lines before this time.
+    #[serde(default)]
+    until: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -94,6 +122,21 @@ struct DiffArgs {
     /// Return JSON instead of text. JSON is larger than max_tokens suggests.
     #[serde(default)]
     json: bool,
+    /// Read only lines that contain this text, or one of several. Upper and lower case differ.
+    #[serde(default, deserialize_with = "one_or_many")]
+    grep: Vec<String>,
+    /// Leave out lines that contain this text, or one of several.
+    #[serde(default, deserialize_with = "one_or_many")]
+    exclude: Vec<String>,
+    /// Read only lines that look like errors ("error"), or like errors or warnings ("warning").
+    #[serde(default)]
+    level: Option<String>,
+    /// Read only lines from this time on, written like `since` of `diff`.
+    #[serde(default)]
+    from: Option<String>,
+    /// Read only lines before this time.
+    #[serde(default)]
+    until: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -117,6 +160,22 @@ struct ShowArgs {
     /// Must match the value used with `summarize` or `diff`.
     #[serde(default = "default_similarity")]
     similarity: f64,
+    /// The filters below must be the same as for `summarize` or `diff`, or the ids can differ.
+    /// Read only lines that contain this text, or one of several.
+    #[serde(default, deserialize_with = "one_or_many")]
+    grep: Vec<String>,
+    /// Leave out lines that contain this text, or one of several.
+    #[serde(default, deserialize_with = "one_or_many")]
+    exclude: Vec<String>,
+    /// Read only lines that look like errors ("error"), or like errors or warnings ("warning").
+    #[serde(default)]
+    level: Option<String>,
+    /// Read only lines from this time on, written like `since` of `diff`.
+    #[serde(default)]
+    from: Option<String>,
+    /// Read only lines before this time.
+    #[serde(default)]
+    until: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -171,7 +230,7 @@ struct WatchArgs {
 /// agents write it anyway.
 fn one_or_many<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]
-    #[serde(untagged, expecting = "expected a path or a list of paths")]
+    #[serde(untagged, expecting = "expected a text or a list of texts")]
     enum Paths {
         One(String),
         Many(Vec<String>),
@@ -304,7 +363,7 @@ impl LogscanServer {
 impl LogscanServer {
     async fn run_watch(&self, args: WatchArgs, is_cancelled: impl Fn() -> bool) -> Result<String> {
         let request = Request {
-            config: config_with(args.similarity)?,
+            config: config_with(args.similarity, Filter::default())?,
             files: args.files,
             all: args.all,
             wait: Duration::from_secs(args.wait),
@@ -371,7 +430,7 @@ async fn run_blocking(
 }
 
 fn run_summarize(cache: &Cache, args: &SummarizeArgs) -> Result<String> {
-    let config = config_with(args.similarity)?;
+    let config = config_with(args.similarity, filter_of!(args)?)?;
     let logs = open_logs(&args.files)?;
     let opts = SummaryOptions {
         max_tokens: args.max_tokens,
@@ -388,14 +447,20 @@ fn run_summarize(cache: &Cache, args: &SummarizeArgs) -> Result<String> {
         return Ok(serde_json::to_string_pretty(&summary)?);
     }
     Ok(format!(
-        "{}\nDrill down: call `show` with {} and a pattern id",
+        "{}\nDrill down: call `show` with {}{} a pattern id{}",
         with_parameter_names(&render_text(&summary)),
-        these(&args.files)
+        these(&args.files),
+        if config.filter.is_empty() {
+            " and"
+        } else {
+            ","
+        },
+        same_as(None, &config.filter)
     ))
 }
 
 fn run_diff(cache: &Cache, args: &DiffArgs) -> Result<String> {
-    let config = config_with(args.similarity)?;
+    let config = config_with(args.similarity, filter_of!(args)?)?;
     let logs = open_logs(&args.files)?;
     let opts = SummaryOptions {
         max_tokens: args.max_tokens,
@@ -409,16 +474,17 @@ fn run_diff(cache: &Cache, args: &DiffArgs) -> Result<String> {
         return Ok(serde_json::to_string_pretty(&comparison)?);
     }
     Ok(format!(
-        "{}\nDrill down: call `show` with {}, a pattern id and the same `since`",
+        "{}\nDrill down: call `show` with {}, a pattern id{}",
         with_parameter_names(&render_comparison(&comparison)),
-        these(&args.files)
+        these(&args.files),
+        same_as(Some("since"), &config.filter)
     ))
 }
 
 fn run_show(cache: &Cache, args: &ShowArgs) -> Result<String> {
     let config = Config {
         examples_after: args.after.clone(),
-        ..config_with(args.similarity)?
+        ..config_with(args.similarity, filter_of!(args)?)?
     };
     let count = args.count.min(MAX_SHOW_LINES);
     let logs = open_logs(&args.files)?;
@@ -476,14 +542,60 @@ fn with_parameter_names(text: &str) -> String {
     )
 }
 
-fn config_with(similarity: f64) -> Result<Config> {
+fn config_with(similarity: f64, filter: Filter) -> Result<Config> {
     if !(0.0..=1.0).contains(&similarity) {
         bail!("similarity must be between 0.0 and 1.0");
     }
     Ok(Config {
         similarity,
+        filter,
         ..Config::default()
     })
+}
+
+fn filter(
+    grep: &[String],
+    exclude: &[String],
+    level: Option<&str>,
+    from: &Option<String>,
+    until: &Option<String>,
+) -> Result<Filter> {
+    let level = match level.map(str::trim) {
+        None | Some("") => None,
+        Some("warning" | "warn") => Some(Level::Warning),
+        Some("error") => Some(Level::Error),
+        Some(other) => bail!("level must be `warning` or `error`, not {other:?}"),
+    };
+    // An agent may pass an empty text for a filter that it doesn't want.
+    let texts = |texts: &[String]| texts.iter().filter(|t| !t.is_empty()).cloned().collect();
+    let time = |time: &Option<String>| time.clone().filter(|time| !time.trim().is_empty());
+    Ok(Filter {
+        grep: texts(grep),
+        exclude: texts(exclude),
+        level,
+        from: time(from),
+        until: time(until),
+    })
+}
+
+/// The names of the arguments that a `show` must repeat, after `first` if that is one.
+fn same_as(first: Option<&str>, filter: &Filter) -> String {
+    let set = [
+        (!filter.grep.is_empty(), "grep"),
+        (!filter.exclude.is_empty(), "exclude"),
+        (filter.level.is_some(), "level"),
+        (filter.from.is_some(), "from"),
+        (filter.until.is_some(), "until"),
+    ];
+    let names: Vec<String> = (first.into_iter())
+        .chain(set.iter().filter(|(set, _)| *set).map(|(_, name)| *name))
+        .map(|name| format!("`{name}`"))
+        .collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((only, [])) => format!(" and the same {only}"),
+        Some((last, rest)) => format!(" and the same {} and {last}", rest.join(", ")),
+    }
 }
 
 fn open_logs(paths: &[String]) -> Result<Logs<'static>> {

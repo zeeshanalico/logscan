@@ -70,6 +70,16 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 | `after` | none | Go on after this place. If the pattern has more lines, the result ends with the value to pass here |
 | `similarity` | 0.5 | Must match the value given to `summarize` or `diff` |
 
+**Filters.** `summarize`, `diff` and `show` also take these, to read only some of the lines. They work like the [filters of the command line](options.md#filters), and `show` needs the same ones as the call that the id is from.
+
+| Argument | Meaning |
+|---|---|
+| `grep` | Read only lines that contain this text, or one of a list of texts |
+| `exclude` | Leave out lines that contain this text, or one of a list |
+| `level` | `error` for lines that look like errors, `warning` to add those that look like warnings |
+| `from` | Read only lines from this time on |
+| `until` | Read only lines before this time |
+
 **`trace`** returns everything that happened to [one request](follow-a-request.md), in order of time and across files.
 
 | Argument | Default | Meaning |

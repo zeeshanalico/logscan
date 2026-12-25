@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use logscan_core::{Config, LogError, Logs, ParsedLogs, SplitLogs};
+use logscan_core::{Config, Filter, LogError, Logs, ParsedLogs, SplitLogs};
 
 /// Keep the logs of this many calls. An agent rarely looks at more at a time.
 const MAX_ENTRIES: usize = 4;
@@ -43,6 +43,8 @@ struct Key {
     similarity: u64,
     /// The time that the logs are split at, as it was written.
     since: Option<String>,
+    /// Which lines were read.
+    filter: Filter,
 }
 
 /// A file as it was when it was read.
@@ -75,6 +77,7 @@ impl Key {
             files,
             similarity: config.similarity.to_bits(),
             since: since.map(|since| since.trim().to_string()),
+            filter: config.filter.clone(),
         })
     }
 }
