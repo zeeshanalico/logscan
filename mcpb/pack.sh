@@ -11,7 +11,11 @@ if [ $# -ne 2 ]; then
   exit 2
 fi
 builds=$1
-output=$(realpath -m "$2")
+# An absolute path, as the folder changes below. `realpath -m` would do it, but macOS has no such option.
+case $2 in
+  /*) output=$2 ;;
+  *) output=$PWD/$2 ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/../Cargo.toml")
 
@@ -21,7 +25,8 @@ trap 'rm -rf "$stage"' EXIT
 for file in x86_64-pc-windows-msvc/logscan-mcp.exe \
   {x86_64,aarch64}-{apple-darwin,unknown-linux-musl}/logscan-mcp; do
   # Fails when a build is missing, so a release can't leave out a platform unnoticed.
-  install -D -m 755 "$builds/$file" "$stage/server/$file"
+  mkdir -p "$(dirname "$stage/server/$file")"
+  install -m 755 "$builds/$file" "$stage/server/$file"
 done
 install -m 755 "$here/launch.sh" "$stage/server/launch.sh"
 install -m 644 "$here/../LICENSE" "$stage/LICENSE"

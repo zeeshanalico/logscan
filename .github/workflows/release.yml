@@ -160,7 +160,8 @@ jobs:
           grep -q '"serverInfo"' reply.txt
       # The same server as an npm package. Publishing it to npm is a separate step, see npm/PUBLISHING.md.
       - run: npm/pack.sh bin dist
-      - run: cd dist && sha256sum -- * | tee SHA256SUMS
+      # Written outside dist first, or the list could include SHA256SUMS itself.
+      - run: (cd dist && sha256sum -- *) | tee SHA256SUMS && mv SHA256SUMS dist/
       - uses: actions/upload-artifact@v7
         with:
           name: release-files

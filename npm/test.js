@@ -26,6 +26,7 @@ const fail = (reason) => {
 const timer = setTimeout(() => fail("no answer after 2 minutes"), 120_000);
 
 let summary = "";
+let older = "";
 let received = "";
 server.stdout.setEncoding("utf8");
 server.stdout.on("data", (chunk) => {
@@ -36,9 +37,13 @@ server.stdout.on("data", (chunk) => {
     const { id, result } = JSON.parse(line);
     if (id === 1) {
       send({ method: "notifications/initialized" });
-      send({ id: 2, method: "tools/call", params: { name: "summarize", arguments: { file: log } } });
+      send({ id: 2, method: "tools/call", params: { name: "summarize", arguments: { files: [log] } } });
     } else if (id === 2) {
       summary = result.content[0].text;
+      // `file` with one path is the older name of `files`, which agents still send.
+      send({ id: 3, method: "tools/call", params: { name: "summarize", arguments: { file: log } } });
+    } else if (id === 3) {
+      older = result.content[0].text;
       server.stdin.end(); // the server has to stop when its client goes away
     }
   }
@@ -48,6 +53,7 @@ server.on("close", (code) => {
   console.log(summary);
   if (code !== 0) fail(`the server ended with code ${code}`);
   if (!summary.includes("FATAL worker panic")) fail("the summary has no panic");
+  if (older !== summary) fail("`file` and `files` gave different summaries");
 });
 
 send({

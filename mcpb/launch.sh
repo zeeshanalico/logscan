@@ -10,7 +10,9 @@ case $(uname -m) in
 esac
 case $(uname -s) in
   Darwin) bin=$dir/$arch-apple-darwin/logscan-mcp ;;
-  *) bin=$dir/$arch-unknown-linux-musl/logscan-mcp ;;
+  Linux) bin=$dir/$arch-unknown-linux-musl/logscan-mcp ;;
+  # No build for other systems, so the message below is shown.
+  *) bin= ;;
 esac
 
 if [ ! -f "$bin" ]; then
