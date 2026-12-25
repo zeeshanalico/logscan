@@ -58,7 +58,7 @@ Any text that only the lines of one request have works as an id, such as an orde
 
 ## Which lines are found
 
-- **The whole id:** `42` doesn't match `1042` or `0.42`. If the id is only part of longer ones, the error message shows an example, so you can copy the rest.
+- **The whole id:** `42` doesn't match `1042` or `0.42`, and `a716` doesn't match inside `e29b-41d4-a716-4466`, `a716.2` or `a716@example.com`. If the id is only part of longer ones, the error message shows an example, so you can copy the rest. An id of 16 characters or more is also found between hyphens, because a `traceparent` header writes a trace id that way.
 - **The name of the id** may be copied with it: `request_id=7f3a9c21` finds `7f3a9c21`, whatever name the other services use.
 - **Upper and lower case** are the same. So is a UUID with and without hyphens.
 - **Short numbers** also match other numbers that stand alone, such as a duration of `42 ms`. Use a longer id if there is one.

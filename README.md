@@ -96,7 +96,7 @@ Then ask, for example, *"Summarize /var/log/app.log and show me the rare errors.
 |---|---|
 | `summarize` | `files`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `times` (false) |
 | `diff` | `files`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false) |
-| `show` | `files`, `id`, `count` (5), `since` (none), `similarity` (0.5) |
+| `show` | `files`, `id`, `count` (5, at most 200), `since` (none), `similarity` (0.5) |
 | `trace` | `files`, `id`, `only` (false), `max_tokens` (3400), `json` (false) |
 
 Arguments mean the same as in the CLI, and pattern ids work in both. `files` takes files,
@@ -112,7 +112,8 @@ raw lines ──► mask ──► Drain (per chunk, in parallel) ──► merg
 
 1. **Masking** ([`mask.rs`](logscan-core/src/mask.rs)): variable parts become placeholders:
    `/api/users/8812` → `/api/users/<NUM>`, `ip=10.0.4.17:8443` → `ip=<IP>:<NUM>`.
-   Tokens without digits aren't copied, so the common case allocates nothing.
+   Tokens without digits aren't copied. Color codes are left out, and a row without spaces, such as
+   CSV, is split at its commas.
    A line that is a JSON object, also after a prefix such as `web_1 |`, is first reduced to its level and message
    ([`json.rs`](logscan-core/src/json.rs)), see [JSON logs](#json-logs).
    A stack trace of Java, Python, Node or Rust becomes one entry: its error, the root cause and the line of
@@ -215,7 +216,12 @@ level and message, whatever the spacing or field order:
 - **Invalid UTF-8** is replaced rather than rejected, because real logs contain binary junk.
 - **Times are read as the log wrote them.** A log that doesn't state its time zone is never converted, and
   a time without a zone means the log's own clock, so a command gives the same result on every machine.
-- **UTF-16** is recognized by its byte order mark, because Windows PowerShell 5.1 writes it for `>`.
+- **UTF-16** is recognized by its byte order mark, because Windows PowerShell 5.1 writes it for `>`, and
+  without one by the zero bytes between Latin letters. A carriage return alone also ends a line.
+- **A bucket holds at most 256 templates.** Lines that are like none of them share one catch-all
+  pattern after that. Without the limit, a log whose lines are all different takes quadratic time.
+- **An error word must start a word**, so `failover` is not one, and neither is a count of zero such as
+  `errors=0`. Levels such as `ERR`, `CRIT` and `SEVERE` count too ([`summary.rs`](logscan-core/src/summary.rs)).
 
 - **The log is read more than once** instead of being kept in memory: first a sample of its lines to find
   the header they share, then the lines themselves. `diff` and `--times` also need to know when the log
@@ -265,5 +271,8 @@ logscan-cli/    the `logscan` binary
 logscan-mcp/    the `logscan-mcp` binary: MCP server for AI agents
 plugins/        the Claude Code plugin, listed in .claude-plugin/marketplace.json
 mcpb/           packs the server builds into the file that the plugin downloads
+npm/            packs the server builds into the `logscan-mcp` npm package
 docs/guide/     user guide
+site/           builds the website from docs/guide and site/pages
+benchmarks/     measures accuracy on the Loghub sample logs
 ```

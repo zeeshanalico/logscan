@@ -208,7 +208,7 @@ claude plugin install logscan@logscan</pre>
 <div><h3>Are the token counts exact?</h3><p>No. They are estimated as one token per 2.5 characters, because logs are full of numbers and ids, which take more tokens than English text. The exact number depends on the model.</p></div>
 <div><h3>Can I use it in scripts?</h3><p>Yes. <code>--json</code> prints structured output, and a file name of <code>-</code> reads from standard input, as in <code>journalctl | logscan summarize -</code>.</p></div>
 <div><h3>When should I use something else?</h3><p>If you know the exact text you want, <code>grep</code> is faster. For charts, alerts or months of history, use a log platform. logscan reads the files you give it and stores nothing.</p></div>
-<div><h3>Can it follow a live log?</h3><p>No. It waits for its input to end, so <code>tail -f</code> doesn’t work. Run it again to include new lines.</p></div>
+<div><h3>Can it follow a live log?</h3><p>Yes. <code>logscan watch app.log</code> stays open and prints each new kind of error once, and known ones that surge. It reads a stream too, as in <code>docker logs -f app 2>&amp;1 | logscan watch -</code>. The other commands wait for their input to end, so run them again to include new lines.</p></div>
 </div>
 </section>
 

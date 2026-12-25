@@ -11,7 +11,7 @@ logscan has six commands: `summarize` groups a log into patterns, `diff` compare
 
 `logscan summarize [OPTIONS] <FILE>...`
 
-`<FILE>` is the log to read, plain or gzip. Use `-` to read from a pipe. You can give several files, and folders to read all logs in them. [Analyze several log files at once](analyze-several-log-files.md) explains the output.
+`<FILE>` is the log to read, plain or gzip. Use `-` to read from a pipe, once per command. A device such as `/dev/zero` is not read. You can give several files, and folders to read all logs in them. [Analyze several log files at once](analyze-several-log-files.md) explains the output.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -88,7 +88,7 @@ logscan first replaces numbers and ids, then finds the prefix that most lines sh
 
 Two lines can share a pattern only if they have the same number of words and start with the same two words after the prefix. If many different words appear in one of those places, such as user names, that place doesn't have to match. `--similarity` is the share of the words after the prefix that must match. Numbers, ids and other values count as words here, but matching values alone aren't enough: at least about half of the real words must match too.
 
-Some lines are kept apart whatever the similarity: lines with an error word or `warn` never join lines without one, lines of different levels stay separate if nearly every line has a level, and messages that differ in one word, such as `link up` and `link down`, share a pattern only if there are more than 8 variants. In messages of more than 4 words, that word must be a plain one, and not follow a word such as `user` or `from`, where a name is expected.
+Some lines are kept apart whatever the similarity: lines with [an error word](analyze-large-log-files.md#which-lines-are-marked-as-errors) or `warn` never join lines without one, two values with different names in front, such as `user=5` and `key=7`, are different words, lines of different levels stay separate if nearly every line has a level, and messages that differ in one word, such as `link up` and `link down`, share a pattern only if there are more than 8 variants. In messages of more than 4 words, that word must be a plain one, and not follow a word such as `user` or `from`, where a name is expected.
 
 The default suits most logs.
 
@@ -156,6 +156,8 @@ With `--times`, the object has a `times` field with the time span of the log (`f
 |---|---|
 | `before`, `after` | The two periods, each with `from`, `to`, `seconds` and `lines` |
 | `new`, `more_common` | Lists of patterns |
+| `no_history` | Patterns whose files all start at the time or later, so they can't be called new |
+| `no_history_patterns` | How many of those there are, also if not all are listed |
 | `total_patterns` | Patterns in the whole log |
 | `omitted_patterns` | New or more common patterns left out because of `--max-tokens` |
 | `estimated_tokens` | Approximate size of the text output |

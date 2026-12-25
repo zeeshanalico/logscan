@@ -73,7 +73,7 @@ If a newer version still splits yours, its language or format isn't supported ye
 
 The file is probably UTF-16, which is common for files saved by Windows tools, including `>` in Windows PowerShell 5.1. Check `logscan --version` first: 0.1.2 and newer read these files, so [update](install.md#update-or-remove-it) if yours is older.
 
-logscan recognizes UTF-16 by the marker (BOM) that Windows tools put at the start of the file. If a file has no marker, for example because it is only a part of a larger one, convert it:
+logscan recognizes UTF-16 by the marker (BOM) that Windows tools put at the start of the file. Without a marker, for example in a part of a larger file, it recognizes UTF-16 by the zero bytes between the letters. That needs text in mostly Latin letters at the start of the file. If a file is still garbled, convert it:
 
 ```bash
 iconv -f UTF-16LE -t UTF-8 app.log > app-utf8.log
@@ -118,6 +118,14 @@ The folder has only empty or hidden files, or files that logscan can't read. The
 ## `the log changed while it was being read`
 
 The log became shorter while logscan was reading it, which log rotation can do. Run the command again, or work on a copy.
+
+## Colors in the log
+
+Some programs write color codes around the level or the message. logscan leaves them out when it groups lines, so a green `INFO` and a plain one are the same. `show` prints the lines as they are, codes included.
+
+## One pattern has lines that are nothing alike
+
+A pattern such as `svc event <*> <*> <*> <*>` collects lines that fit no other pattern. logscan keeps at most 256 patterns for lines with the same number of words and the same start. In a log where every line is different, the rest share one such pattern, so that the summary stays short and a large log stays fast. Use [`show`](options.md#logscan-show) to see its lines.
 
 ## It hangs with `-`
 

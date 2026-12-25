@@ -33,9 +33,14 @@ The database timeouts and the crashes started after 15:10. The seven other patte
 - **New** patterns have no line at all before the time you gave.
 - **More common** patterns appear at least twice as often per minute as before, and the increase is too big to be chance. One line before and three after is not reported.
 
+Two things that look like an increase are not reported as more common:
+
+- **More traffic.** If the whole log is written more often, a pattern must have grown twice as much as the other lines did. The `per minute` numbers in the first two lines show how much traffic changed.
+- **A job that runs now and then.** The time before is divided into windows as long as the time since, and a pattern must have more lines now than in the busiest of them. So a backup that writes 50 lines every night is not more common on the night after the deploy. An incident that comes back no bigger than it was before is left out for the same reason.
+
 A pattern counts as new only if the log goes back far enough to have shown it. Give logscan a log that covers normal operation before the deploy, a day if you have it.
 
-If traffic as a whole went up, routine patterns become more common too. The `per minute` numbers in the first two lines show whether that happened.
+With [several files](analyze-several-log-files.md#what-changed-across-all-files), a file may start only at the time you gave or later, for example the log of a service that was just started. Nothing is known about its patterns before that time, so they are not called new. They are listed apart, under `No history before <time>, because their files start later`.
 
 ## Give the time as the log shows it
 
@@ -82,12 +87,14 @@ The timestamp must be near the start of the line, or in a time field of a [JSON 
 | syslog | `Dec  4 14:02:11` |
 | Android, klog | `12-04 14:02:11.123`, `I1204 14:02:11.123` |
 | Spark | `26/12/04 14:02:11` |
-| With AM or PM | `2026-12-04 2:02:11 PM` |
+| With AM or PM | `2026-12-04 2:02:11 PM`, `2026-12-04 2:02:11 pm` |
+| Day first, with a short year | `04/12/26 14:02:11` |
 | Java's own logging | `Dec 04, 2026 2:02:11 PM` |
 | Time only | `14:02:11.123` |
 | Seconds or milliseconds since 1970 | `1796392931` |
 
 - `12/04/2026` is not read, because it can mean April or December.
+- A date such as `04/12/26` can start with the year, as in Spark, or with the day. logscan looks at a sample of the file: the end that changes least is the year, and the whole file is read the same way. It is never read with the month first.
 - A line without a timestamp, such as part of a stack trace, gets the time of the line above it.
 - So does a line from a wrong clock, for example `1970-01-01` in the middle of today's log. A note in the output says how many there are. This needs times with a year, and at most 1 in 20 may be wrong.
 - syslog leaves out the year, and some logs leave out the date. logscan works out where a new year or day starts from the order of the lines. In a log that has only times, a quiet period of a day or longer can't be noticed.

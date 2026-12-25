@@ -65,7 +65,7 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 |---|---|---|
 | `files` | required | The same paths as for `summarize` or `diff` |
 | `id` | required | Pattern id from `summarize` or `diff` |
-| `count` | 5 | Number of lines |
+| `count` | 5 | Number of lines, at most 200. The result says if the pattern has more |
 | `since` | none | Return only lines since this time |
 | `similarity` | 0.5 | Must match the value given to `summarize` or `diff` |
 
@@ -98,4 +98,4 @@ To see what happened to one request, use `trace` with its id.
 
 The server only reads files and never changes them. It can read any file that your user account can. What it reads goes to the AI model you use, so don't point it at logs that you aren't allowed to share.
 
-It accepts files and folders only, not a pipe or `-`. Relative paths start from the folder where your client started the server, so full paths are safer.
+It accepts files and folders only, not a pipe or `-`. `logscan-mcp --version` prints the version, and `--help` a short text, without starting the server. When the client closes the connection, the server stops within a few seconds, also in the middle of a large log. Relative paths start from the folder where your client started the server, so full paths are safer.

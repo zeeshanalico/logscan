@@ -45,7 +45,7 @@ Each pattern line has the same parts:
 | Id | `[31d6dd9b]` | Pass this to `logscan show` to see the real lines |
 | Count | `6,659x` | How many lines match |
 | Share | `0.7%` | Share of all lines. Rare patterns show the first line number instead |
-| `!!` | `!!` | The pattern contains a word such as error, fatal, panic, exception, fail, timeout, refused, denied, critical or abort |
+| `!!` | `!!` | The pattern looks like an error. [Which lines are marked](#which-lines-are-marked-as-errors) |
 | Pattern | `ERROR db query timeout after <NUM>` | The line, with the parts that change replaced. A rare pattern with a single line shows that line as it is |
 
 The replaced parts are:
@@ -63,6 +63,18 @@ The replaced parts are:
 So the `<ID>:<NUM>:<NUM>` at the start of each pattern above is the timestamp, such as `2026-12-04T15:11:08.845Z`.
 
 **Most frequent** is what the system normally does. **Rare** lists patterns that make up less than 0.1% of the log, and single lines, those marked `!!` first, each with a real example line. Start there when you investigate a problem.
+
+## Which lines are marked as errors
+
+A pattern gets `!!` if it has one of these:
+
+- **An error word:** error, fatal, panic, exception, fail, timeout, refused, denied, critical or abort, in any case. It must start a word, so `failed` and `IOException` count, and `nonfatal` and `failover` don't.
+- **An error level** in capitals and on its own: `ERR`, `CRIT`, `SEVERE`, `EMERG` or `ALERT`.
+- **An Android error:** `E/` or `F/` before the tag of the line.
+
+A count of none is not an error: `0 errors`, `errors=0` and `no error found` stay unmarked. So does a setting such as `timeout=30s`.
+
+logscan doesn't know what the words mean, so a line such as `retry after error was fine` is still marked, and a failure that is worded without any of these is not. Read the rare patterns without `!!` too.
 
 ## See the lines behind a pattern
 
