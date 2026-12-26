@@ -49,7 +49,7 @@ Give the same files as for `summarize` or `diff`, or the ids can differ. `<ID>` 
 |---|---|---|
 | `-n`, `--count <N>` | 5 | How many lines to print, starting from the first match in the file |
 | `--since <TIME>` | off | Print only lines since this time |
-| `--after <PLACE>` | off | Go on after this place: a line number, or `file:line` if there are several files. `show` prints the command with it if the pattern has more lines |
+| `--after <PLACE>` | off | Needs 0.6.0. Go on after this place: a line number, or `file:line` if there are several files. `show` prints the command with it if the pattern has more lines |
 | `--similarity <0.0-1.0>` | 0.5 | Must be the same value you used with `summarize` or `diff` |
 
 It also takes the [filters](#filters), which must be the same as for `summarize` or `diff`.
@@ -91,7 +91,7 @@ This writes a made-up web service log with a hidden incident, for demos and test
 
 ## Filters
 
-`summarize`, `diff` and `show` can read only some of the lines. The lines are chosen before they are grouped, so the patterns, their counts and their percentages are those of the lines that were read.
+`summarize`, `diff` and `show` can read only some of the lines. This needs version 0.6.0 or newer. The lines are chosen before they are grouped, so the patterns, their counts and their percentages are those of the lines that were read.
 
 | Option | What it does |
 |---|---|

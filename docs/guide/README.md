@@ -53,4 +53,4 @@ A database timeout, a failed login token and three crashes stand out, and nobody
 - **You know the exact text you want.** `grep` or `ripgrep` is faster and shows every match, unless it is the [id of a request](follow-a-request.md). logscan helps when you don't know what to look for.
 - **You need charts, alerts for a team or months of history.** Use a log platform. logscan reads the files you give it and stores nothing.
 
-The output in this guide comes from logscan 0.5.0 on Linux. Older versions group some logs differently, so [update it](install.md#update-or-remove-it) if your results don't match.
+The output in this guide comes from logscan 0.6.0 on Linux. Older versions group some logs differently, so [update it](install.md#update-or-remove-it) if your results don't match.
