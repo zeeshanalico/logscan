@@ -1,6 +1,6 @@
 {
   "name": "logscan",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Find out why an app crashed or misbehaved from its logs, even when they have millions of lines. Groups every line into a few patterns and lists rare errors first.",
   "author": {
     "name": "zeeshanalico",
@@ -14,5 +14,5 @@
   "supportUrl": "https://github.com/zeeshanalico/logscan/issues",
   "privacyPolicyUrl": "https://github.com/zeeshanalico/logscan/blob/main/plugins/logscan/README.md#privacy",
   "keywords": ["logs", "debugging", "errors", "crash", "mcp"],
-  "mcpServers": "https://github.com/zeeshanalico/logscan/releases/download/v0.5.0/logscan-mcp.mcpb"
+  "mcpServers": "https://github.com/zeeshanalico/logscan/releases/download/v0.6.0/logscan-mcp.mcpb"
 }

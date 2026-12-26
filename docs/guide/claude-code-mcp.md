@@ -101,7 +101,7 @@ If the client can't find the command, use its full path. `which logscan-mcp` pri
 | `similarity` | 0.5 | How alike lines must be to share a pattern |
 | `json` | false | Return JSON |
 
-`diff`, `times` and `show`'s `since` need version 0.2.0 or newer, `trace` needs 0.4.0, and `watch` needs 0.6.0. Before 0.3.0, the argument is `file` and takes a single uncompressed file. Newer versions still accept that name.
+`diff`, `times` and `show`'s `since` need version 0.2.0 or newer, `trace` needs 0.4.0, and `watch`, `after` and the filters need 0.6.0. Before 0.3.0, the argument is `file` and takes a single uncompressed file. Newer versions still accept that name.
 
 The agent sees the same text as the [command line](analyze-large-log-files.md) prints, and the ids work in both.
 
