@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use crate::blocks::{changed, in_order, Blocks};
 use crate::files::list;
+use crate::filter::Filter;
 use crate::sample::Sample;
 use crate::stamp::{self, civil, with_year, Detail, Layout, Stamp, DAY, HOUR, MINUTE, SECOND};
 use crate::summary::group_digits;
@@ -507,9 +508,62 @@ pub(crate) struct Timeline {
     detail: Detail,
     /// What the user should know about how the times of the files were read.
     pub notes: Vec<String>,
+    /// Only lines from the first of these instants on and before the second are read.
+    window: (Option<i64>, Option<i64>),
 }
 
 impl Timeline {
+    /// Read only the lines in the times of the filter from now on, as if the logs began and
+    /// ended there.
+    pub fn limit(&mut self, filter: &Filter) -> Result<(), TimeError> {
+        let locate = |typed: &Option<String>| typed.as_deref().map(|t| self.find(t)).transpose();
+        let (from, until) = (locate(&filter.from)?, locate(&filter.until)?);
+        let note = match (from, until) {
+            (None, None) => return Ok(()),
+            (Some(from), Some(until)) if until.instant() <= from.instant() => {
+                return Err(TimeError(format!(
+                    "no lines are read: {} is not after {}",
+                    self.format(until),
+                    self.format(from)
+                )));
+            }
+            (Some(from), Some(until)) => {
+                format!("from {} until {}", self.format(from), self.format(until))
+            }
+            (Some(from), None) => format!("from {}", self.format(from)),
+            (None, Some(until)) => format!("until {}", self.format(until)),
+        };
+        self.notes.push(format!("Only lines {note} were read."));
+        // A time outside the log leaves its start or end as it is.
+        let inside =
+            |m: &Moment| m.instant() > self.first.instant() && m.instant() <= self.last.instant();
+        let (start, end) = (from.filter(inside), until.filter(inside));
+        if let Some(from) = start {
+            self.first = from;
+        }
+        if let Some(until) = end {
+            // The last time that a line can have.
+            self.last = Moment {
+                wall: until.wall - 1,
+                ..until
+            };
+        }
+        self.window = (from.map(Moment::instant), until.map(Moment::instant));
+        Ok(())
+    }
+
+    /// Is a line of this time read?
+    pub fn keeps(&self, moment: Moment) -> bool {
+        let (from, until) = self.window;
+        let instant = moment.instant();
+        from.is_none_or(|from| instant >= from) && until.is_none_or(|until| instant < until)
+    }
+
+    /// Are lines left out by their time?
+    pub fn is_limited(&self) -> bool {
+        self.window != (None, None)
+    }
+
     /// The samples must be from [`read_samples`] with the same blocks.
     pub fn read(blocks: &mut Blocks, samples: &[Sample]) -> Result<Self, LogError> {
         let Clocks {
@@ -608,6 +662,7 @@ impl Timeline {
             files: spans,
             detail,
             notes,
+            window: (None, None),
         };
         if let Some((example, _)) = ignored.first() {
             let count: usize = ignored.iter().map(|(_, count)| count).sum();
@@ -642,6 +697,27 @@ impl Timeline {
     /// Parts that `typed` or the log leaves out are filled in from the log: `15:10` is the last
     /// time that the clock showed 15:10. Both sides of the point must have lines.
     pub fn locate(&self, typed: &str) -> Result<Moment, TimeError> {
+        let error = |message: String| Err(TimeError(message));
+        let found = self.find(typed)?;
+        if found.instant() > self.last.instant() {
+            return error(format!(
+                "nothing to compare: the log ends at {}, before {}",
+                self.format(self.last),
+                self.format(found)
+            ));
+        }
+        if found.instant() <= self.first.instant() {
+            return error(format!(
+                "nothing to compare: the log has no lines before {}, it starts at {}",
+                self.format(found),
+                self.format(self.first)
+            ));
+        }
+        Ok(found)
+    }
+
+    /// The time that a person means by `typed`, which can be before or after the log.
+    fn find(&self, typed: &str) -> Result<Moment, TimeError> {
         let error = |message: String| Err(TimeError(message));
         let Some(stamp) = stamp::parse_typed(typed) else {
             return error(format!(
@@ -702,21 +778,6 @@ impl Timeline {
                 offset,
             },
         };
-
-        if found.instant() > self.last.instant() {
-            return error(format!(
-                "nothing to compare: the log ends at {}, before {}",
-                self.format(self.last),
-                self.format(found)
-            ));
-        }
-        if found.instant() <= self.first.instant() {
-            return error(format!(
-                "nothing to compare: the log has no lines before {}, it starts at {}",
-                self.format(found),
-                self.format(self.first)
-            ));
-        }
         Ok(found)
     }
 

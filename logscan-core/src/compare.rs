@@ -139,6 +139,7 @@ impl SplitLogs {
         let (timeline, split, clusters) = parse_split(&mut blocks, since, config)?;
         let mut notes = blocks.logs().notes();
         notes.extend(timeline.notes.iter().cloned());
+        notes.extend(config.filter.note());
         Ok(SplitLogs {
             names: Names::of(blocks.logs()),
             timeline,
@@ -319,7 +320,8 @@ fn parse_split(
     config: &Config,
 ) -> Result<(Timeline, Moment, Vec<Cluster>), LogError> {
     let samples = read_samples(blocks)?;
-    let timeline = Timeline::read(blocks, &samples)?;
+    let mut timeline = Timeline::read(blocks, &samples)?;
+    timeline.limit(&config.filter)?;
     let split = timeline.locate(since)?;
     let slots = Slots::windows(timeline.first, split, timeline.last);
     let clusters = parse_timed(blocks, &samples, config, &timeline, &slots)?;
@@ -939,5 +941,32 @@ mod tests {
         assert_eq!(found.len() as u64, change.after);
         let in_the_log = log.lines().filter(|line| found.iter().any(|f| f == line));
         assert_eq!(found, in_the_log.collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_comparison_can_end_before_the_log_does() {
+        let config = Config {
+            filter: crate::Filter {
+                until: Some("2026-12-04 12:30".into()),
+                grep: vec!["timeout".into()],
+                ..crate::Filter::default()
+            },
+            ..Config::default()
+        };
+        let split = SplitLogs::read(Cursor::new(deploy_log()), "2026-12-04 12:00", &config);
+        let changes = split.unwrap().compare(&SummaryOptions::default());
+        // One in three minutes since the deploy, for half an hour.
+        let timeouts = changes.more_common.first().unwrap();
+        assert_eq!(timeouts.after, 10);
+        assert_eq!(changes.after.lines, 10);
+        let notes = changes.notes.join("\n");
+        assert!(
+            notes.contains("Only lines that contain \"timeout\" were read."),
+            "{notes}"
+        );
+        assert!(
+            notes.contains("Only lines until 2026-12-04 12:30:00Z were read."),
+            "{notes}"
+        );
     }
 }

@@ -33,6 +33,7 @@ mod compare;
 mod decode;
 pub mod drain;
 mod files;
+mod filter;
 mod fnv;
 mod follow;
 mod header;
@@ -54,6 +55,7 @@ pub use compare::{
 pub use decode::decode;
 pub use drain::{parse, parse_parallel, parse_reader, Cluster, Config, Drain, WILDCARD};
 pub use files::Logs;
+pub use filter::{Filter, Level};
 pub use follow::Follower;
 pub use places::{FileCount, FileLines, Files, PatternFiles};
 pub use request::{render_request, trace_request, OtherId, Request, RequestEntry};

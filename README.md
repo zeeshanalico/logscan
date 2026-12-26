@@ -57,6 +57,7 @@ cargo build --release
 ./target/release/logscan summarize app.log --json            # structured output for tools/agents
 ./target/release/logscan show app.log <id> -n 10             # drill into one pattern
 ./target/release/logscan diff app.log --since 15:10          # what is new or more common since 15:10
+./target/release/logscan summarize app.log --level error --from 15:10 --until 15:20   # only some lines
 ./target/release/logscan summarize /var/log/nginx            # all logs in a folder, also .gz, as one summary
 ./target/release/logscan trace logs/ <request id>            # what happened to one request, across files
 ./target/release/logscan watch app.log                       # new kinds of errors, while the log is written
@@ -94,9 +95,9 @@ Then ask, for example, *"Summarize /var/log/app.log and show me the rare errors.
 
 | Tool | Arguments (default) |
 |---|---|
-| `summarize` | `files`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `times` (false) |
-| `diff` | `files`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false) |
-| `show` | `files`, `id`, `count` (5, at most 200), `since` (none), `after` (none), `similarity` (0.5) |
+| `summarize` | `files`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `times` (false), `grep`, `exclude`, `level`, `from`, `until` (none) |
+| `diff` | `files`, `since`, `max_tokens` (3400), `similarity` (0.5), `json` (false), `grep`, `exclude`, `level`, `from`, `until` (none) |
+| `show` | `files`, `id`, `count` (5, at most 200), `since` (none), `after` (none), `similarity` (0.5), `grep`, `exclude`, `level`, `from`, `until` (none) |
 | `trace` | `files`, `id`, `only` (false), `max_tokens` (3400), `json` (false) |
 | `watch` | `files`, `wait` (0 seconds), `all` (false), `max_tokens` (3400), `similarity` (0.5), `json` (false) |
 

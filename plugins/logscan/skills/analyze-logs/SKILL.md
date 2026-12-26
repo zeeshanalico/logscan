@@ -67,8 +67,9 @@ clock, often UTC, so convert the user's local time first and check the `Since:` 
 
 `show` returns the first matching lines, not the latest, and at most 200 of them. If the pattern has more, the result ends with
 the value of `after` that returns the next ones. For a problem at a known time, pass `since` if
-`show` has it, and check that the timestamps fit. If the log covers many days, cut out the relevant part to a temporary file and
-summarize that.
+`show` has it, and check that the timestamps fit. If the log covers many days, pass `from` and `until` to `summarize` to read
+only the relevant time, if it has them. `grep`, `exclude` and `level` also narrow what is read. Pass the same filters to `show`,
+or the ids can differ. A filtered summary is not the whole log, so say what was left out when you answer.
 
 ## 4. Answer
 

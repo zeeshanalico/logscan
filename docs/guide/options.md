@@ -20,7 +20,9 @@ logscan has six commands: `summarize` groups a log into patterns, `diff` compare
 | `--json` | off | Print JSON for scripts and other tools |
 | `--times` | off | Show when each pattern was first and last written, and its lines over time. See [an example](what-changed-since-a-deploy.md#see-when-each-pattern-was-written) |
 | `--stats` | off | Also print the time taken, to stderr |
-| `--sequential` | off | Use one CPU core and load the whole log into memory. Only useful for comparing speed, and not available with `--times` or several files |
+| `--sequential` | off | Use one CPU core and load the whole log into memory. Only useful for comparing speed, and not available with `--times`, `--from`, `--until` or several files |
+
+It also takes the [filters](#filters).
 
 ## logscan diff
 
@@ -35,6 +37,8 @@ This lists the patterns that are new or more common since a time. [See what chan
 | `--similarity <0.0-1.0>` | 0.5 | How alike lines must be to share a pattern |
 | `--json` | off | Print JSON |
 
+It also takes the [filters](#filters). With `--until`, the time since `--since` ends there.
+
 ## logscan show
 
 `logscan show [OPTIONS] <FILE>... <ID>`
@@ -47,6 +51,8 @@ Give the same files as for `summarize` or `diff`, or the ids can differ. `<ID>` 
 | `--since <TIME>` | off | Print only lines since this time |
 | `--after <PLACE>` | off | Go on after this place: a line number, or `file:line` if there are several files. `show` prints the command with it if the pattern has more lines |
 | `--similarity <0.0-1.0>` | 0.5 | Must be the same value you used with `summarize` or `diff` |
+
+It also takes the [filters](#filters), which must be the same as for `summarize` or `diff`.
 
 ## logscan trace
 
@@ -82,6 +88,40 @@ This writes a made-up web service log with a hidden incident, for demos and test
 |---|---|---|
 | `--lines <N>` | 1000000 | Number of lines |
 | `--seed <N>` | 42 | The same seed always writes the same file |
+
+## Filters
+
+`summarize`, `diff` and `show` can read only some of the lines. The lines are chosen before they are grouped, so the patterns, their counts and their percentages are those of the lines that were read.
+
+| Option | What it does |
+|---|---|
+| `--grep <TEXT>` | Read only lines that contain this text. Give it several times to read lines with one of several texts |
+| `--exclude <TEXT>` | Leave out lines that contain this text. It can be given several times |
+| `--level <LEVEL>` | `error` reads only lines that [look like errors](analyze-large-log-files.md#which-lines-are-marked-as-errors), and `warning` also those that look like warnings |
+| `--from <TIME>` | Read only lines from this time on |
+| `--until <TIME>` | Read only lines before this time |
+
+- **The text is not a pattern.** It is looked for as it is written, and upper and lower case differ.
+- **A stack trace is one entry.** It is read whole if one of its lines has the text, and left out whole if one has an excluded text.
+- **Times** are written like the time of [`diff --since`](what-changed-since-a-deploy.md). The logs need timestamps then, and a file without them is not read.
+- **Use the same filters with `show`.** The ids can differ with other filters. The summary ends with the command, which has them.
+- **The summary says what was read**, in a line that starts with `Note:`.
+
+```console
+$ logscan summarize app.log --level error --from 15:10 --until 15:20
+6,660 lines -> 2 patterns (showing 2, ~227 tokens)
+
+Note: Only lines from 2026-12-04 15:10:00Z until 2026-12-04 15:20:00Z were read.
+Note: Only lines that look like errors were read.
+
+Most frequent:
+  [31d6dd9b]       6,659x 100.0%  !! <ID>:<NUM>:<NUM> ERROR db query timeout after <NUM> on pool <ID>
+
+Rare (possible anomalies):
+  [fd02fdbe]           1x  first at line 609,836  !! 2026-12-04T15:11:08.845Z FATAL worker panic: index out of range at src/handler.rs:88
+
+Drill down: logscan show app.log <id> --level error --from 15:10 --until 15:20
+```
 
 ## Choosing a similarity
 

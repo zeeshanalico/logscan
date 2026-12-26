@@ -306,6 +306,101 @@ async fn show_returns_at_most_200_lines_and_says_that_there_are_more() {
     client.cancel().await.unwrap();
 }
 
+#[tokio::test]
+async fn filters_choose_the_lines_that_are_read() {
+    let mut log = NamedTempFile::new().unwrap();
+    for minute in 0..30 {
+        let replica = minute % 2 + 1;
+        writeln!(
+            log,
+            "2026-12-04 15:{minute:02}:00 INFO request {minute} served by replica-{replica}"
+        )
+        .unwrap();
+        if minute % 5 == 0 {
+            writeln!(
+                log,
+                "2026-12-04 15:{minute:02}:20 ERROR replica-{replica} lost its connection"
+            )
+            .unwrap();
+        }
+    }
+    let client = connect().await;
+    let with = |filters: Value| {
+        let mut args = json!({ "files": log.path(), "json": true });
+        args.as_object_mut()
+            .unwrap()
+            .extend(filters.as_object().unwrap().clone());
+        args
+    };
+    for (filters, expected) in [
+        (json!({}), 36),
+        (json!({ "grep": "replica-2" }), 18),
+        (json!({ "grep": ["request 3 ", "request 4 "] }), 2),
+        (json!({ "exclude": ["INFO"] }), 6),
+        (json!({ "level": "error" }), 6),
+        (json!({ "from": "15:10", "until": "15:20" }), 12),
+        (json!({ "times": true, "until": "15:10" }), 12),
+        // What was kept of the whole log is not taken for it.
+        (json!({}), 36),
+    ] {
+        let result = call(&client, "summarize", with(filters.clone())).await;
+        let summary: Value = serde_json::from_str(text(&result)).unwrap();
+        assert_eq!(summary["total_lines"], expected, "{filters}");
+    }
+
+    let filters = json!({ "level": "error", "grep": "replica-1", "from": "15:10" });
+    let mut args = with(filters.clone());
+    args["json"] = json!(false);
+    let result = call(&client, "summarize", args).await;
+    let summary = text(&result);
+    assert!(
+        summary.contains("Only lines from 2026-12-04 15:10:00 were read."),
+        "{summary}"
+    );
+    assert!(
+        summary.ends_with("a pattern id and the same `grep`, `level` and `from`"),
+        "{summary}"
+    );
+    let id = summary
+        .split_once('[')
+        .unwrap()
+        .1
+        .split_once(']')
+        .unwrap()
+        .0;
+    let mut args = with(filters);
+    args.as_object_mut().unwrap().remove("json");
+    args["id"] = json!(id);
+    args["count"] = json!(1);
+    let result = call(&client, "show", args).await;
+    let shown = text(&result);
+    assert!(
+        shown.contains("\n  2026-12-04 15:10:20 ERROR replica-1 lost its connection\n"),
+        "{shown}"
+    );
+
+    let args = json!({ "files": log.path(), "since": "15:10", "until": "15:20", "level": "error" });
+    let result = call(&client, "diff", args).await;
+    let changes = text(&result);
+    assert!(
+        changes.contains("Only lines until 2026-12-04 15:20:00 were read."),
+        "{changes}"
+    );
+    assert!(
+        changes.ends_with("the same `since`, `level` and `until`"),
+        "{changes}"
+    );
+
+    let result = call(&client, "summarize", with(json!({ "level": "loud" }))).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(
+        text(&result).contains("`warning` or `error`"),
+        "{}",
+        text(&result)
+    );
+    client.cancel().await.unwrap();
+}
+
 /// What `show` says to pass as `after` to see the next lines, if the pattern has more.
 fn next_lines(shown: &str) -> Option<String> {
     let (_, rest) = shown.split_once("with `after` set to \"")?;
