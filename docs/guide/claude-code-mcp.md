@@ -9,12 +9,18 @@ The logscan MCP server lets Claude Code and other AI agents analyze large log fi
 
 ## Set it up in Claude Code
 
-1. [Install logscan](install.md). The download includes the server, `logscan-mcp`. If you use Cargo, run `cargo install logscan-mcp`.
+1. [Install logscan](install.md). The download includes the server, `logscan-mcp`. If you use Cargo, run `cargo install logscan-mcp`. With Node.js 18 or newer you can skip this step.
 
 2. Add it to Claude Code. `--scope user` makes it available in all your projects:
 
    ```bash
    claude mcp add --scope user logscan -- logscan-mcp
+   ```
+
+   If you skipped step 1, let `npx` get the server [from npm](https://www.npmjs.com/package/logscan-mcp):
+
+   ```bash
+   claude mcp add --scope user logscan -- npx -y logscan-mcp
    ```
 
 3. Check that it works. `claude mcp list` should show logscan as connected.
@@ -31,6 +37,16 @@ logscan-mcp is a local server that talks over stdio. Most clients take an entry 
 {
   "mcpServers": {
     "logscan": { "command": "logscan-mcp" }
+  }
+}
+```
+
+To get the server from npm instead of installing it, use this entry:
+
+```json
+{
+  "mcpServers": {
+    "logscan": { "command": "npx", "args": ["-y", "logscan-mcp"] }
   }
 }
 ```

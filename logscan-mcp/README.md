@@ -8,6 +8,13 @@ cargo install logscan-mcp
 claude mcp add logscan -- logscan-mcp   # Claude Code
 ```
 
+Without Rust, but with Node.js 18 or newer, get the same server
+[from npm](https://www.npmjs.com/package/logscan-mcp):
+
+```bash
+claude mcp add logscan -- npx -y logscan-mcp
+```
+
 Most other MCP clients take a JSON entry like this:
 
 ```json
@@ -17,6 +24,8 @@ Most other MCP clients take a JSON entry like this:
   }
 }
 ```
+
+For the one from npm, use `"command": "npx", "args": ["-y", "logscan-mcp"]`.
 
 | Tool | Arguments (default) |
 |---|---|

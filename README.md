@@ -1,5 +1,10 @@
 # logscan
 
+[![logscan-cli on crates.io](https://img.shields.io/crates/v/logscan-cli?label=crates.io%20logscan-cli)](https://crates.io/crates/logscan-cli)
+[![logscan-mcp on crates.io](https://img.shields.io/crates/v/logscan-mcp?label=crates.io%20logscan-mcp)](https://crates.io/crates/logscan-mcp)
+[![logscan-core on crates.io](https://img.shields.io/crates/v/logscan-core?label=crates.io%20logscan-core)](https://crates.io/crates/logscan-core)
+[![logscan-mcp on npm](https://img.shields.io/npm/v/logscan-mcp?label=npm%20logscan-mcp)](https://www.npmjs.com/package/logscan-mcp)
+
 **Compress huge logs into a few patterns that humans and AI agents can actually read.**
 
 A production log can have millions of lines. An AI coding agent can read only a few thousand
@@ -32,6 +37,19 @@ reduce log tokens for Claude or ChatGPT, connect an AI agent, or look up an opti
 cargo install logscan-cli   # installs the `logscan` command
 cargo install logscan-mcp   # optional: the MCP server for AI agents
 ```
+
+With Node.js 18 or newer, an AI agent can start the server from npm, with nothing to install first:
+
+```bash
+claude mcp add logscan -- npx -y logscan-mcp   # Claude Code
+```
+
+| Package | What it is |
+|---|---|
+| [`logscan-cli`](https://crates.io/crates/logscan-cli) on crates.io | The `logscan` command |
+| [`logscan-mcp`](https://crates.io/crates/logscan-mcp) on crates.io | The MCP server, built with Cargo |
+| [`logscan-mcp`](https://www.npmjs.com/package/logscan-mcp) on npm | The same MCP server, ready-made for Windows, macOS and Linux |
+| [`logscan-core`](https://crates.io/crates/logscan-core) on crates.io | The library, to use logscan in your own Rust program |
 
 ## Claude Code plugin
 
@@ -67,6 +85,7 @@ cargo build --release
 
 `logscan-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that talks
 over stdio, so an agent can call `summarize`, `diff`, `show`, `trace` and `watch` itself instead of grepping.
+The quickest way to add it is [with `npx`](#install). To build it from a clone of this repository instead:
 
 ```bash
 cargo build --release -p logscan-mcp

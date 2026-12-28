@@ -80,6 +80,18 @@ Cargo is Rust's package manager. It compiles logscan on your computer, which tak
    cargo install logscan-mcp   # optional: the server for AI agents
    ```
 
+The packages are on crates.io: [`logscan-cli`](https://crates.io/crates/logscan-cli), [`logscan-mcp`](https://crates.io/crates/logscan-mcp), and [`logscan-core`](https://crates.io/crates/logscan-core), the library for your own Rust programs.
+
+## Run the server with npx
+
+If you only want [an AI agent to use logscan](claude-code-mcp.md) and have Node.js 18 or newer, you don't need to install anything. The server is [on npm](https://www.npmjs.com/package/logscan-mcp), and `npx` downloads it the first time:
+
+```bash
+claude mcp add --scope user logscan -- npx -y logscan-mcp
+```
+
+The npm package has only the server, not the `logscan` command.
+
 ## Update or remove it
 
 **Downloaded:** run the download command again to get the newest version. To remove logscan, delete `logscan` and `logscan-mcp` from the folder you put them in.
